@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -23,8 +23,11 @@ function Index() {
           نموذج أعمال ديناميكي ← مُترجم MILP حتمي ← مدقق ما بعد الحل ← شرح بالذكاء الاصطناعي وقائمة موافقات.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
+          <Link to="/store" className="rounded-md bg-primary px-5 py-2.5 font-semibold text-primary-foreground hover:bg-primary/90">
+            لوحة قرارات المتجر
+          </Link>
           {/* /demo and /health are raw server pages, so plain anchors */}
-          <a href="/demo" className="rounded-md bg-primary px-5 py-2.5 font-semibold text-primary-foreground hover:bg-primary/90">
+          <a href="/demo" className="rounded-md border border-border px-5 py-2.5 font-semibold text-primary hover:bg-accent">
             فتح واجهة العرض الحي
           </a>
           <a href="/health" className="rounded-md border border-border px-5 py-2.5 font-semibold text-primary hover:bg-accent">

@@ -57,6 +57,12 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-ring-offset-background: var(--background);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-critical: var(--critical);
+  --color-ink: var(--ink);
+  --color-ink-foreground: var(--ink-foreground);
+  --font-sans: "IBM Plex Sans Arabic", ui-sans-serif, system-ui, sans-serif;
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -73,8 +79,13 @@
 }
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.981 0.006 75);
+  --radius: 0.75rem;
+  --success: oklch(0.6 0.13 160);
+  --warning: oklch(0.75 0.15 70);
+  --critical: oklch(0.6 0.2 30);
+  --ink: oklch(0.22 0.04 200);
+  --ink-foreground: oklch(0.95 0.01 90);
+  --background: oklch(0.975 0.008 85);
   --foreground: oklch(0.2 0.03 165);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.129 0.042 264.695);
