@@ -5,7 +5,9 @@ import { Boxes, LayoutDashboard, RotateCcw, Store, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { solveRetail } from "@/lib/retail.functions";
+import { getLiveStore, solveRetail } from "@/lib/retail.functions";
+import { DEFAULT_ASSUMPTIONS, type DataFact, type StoreAssumptions } from "@/engine/retail/store-mapper";
+import { DataFacts, PartnerOptions } from "@/components/store/PartnerPanel";
 import { DEMO_STORE } from "@/engine/retail/demo-store";
 import type { RetailScenario } from "@/engine/retail/types";
 import { DecisionCard } from "@/components/store/DecisionCard";
@@ -14,6 +16,8 @@ import { money, num } from "@/components/store/format";
 
 const planQuery = (sc: RetailScenario) =>
   queryOptions({ queryKey: ["retail-plan", sc], queryFn: () => solveRetail({ data: sc }), staleTime: Infinity });
+const liveQuery = (a: StoreAssumptions) =>
+  queryOptions({ queryKey: ["live-store", a], queryFn: () => getLiveStore({ data: a }), staleTime: 60_000 });
 
 export const Route = createFileRoute("/store")({
   head: () => ({
@@ -26,7 +30,16 @@ export const Route = createFileRoute("/store")({
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
-  loader: ({ context }) => context.queryClient.ensureQueryData(planQuery(DEMO_STORE)),
+  validateSearch: (search: Record<string, unknown>): { src?: "live" } => (search["src"] === "live" ? { src: "live" } : {}),
+  loaderDeps: ({ search }) => ({ src: search.src ?? "demo" }),
+  loader: async ({ context, deps }) => {
+    if (deps.src === "live") {
+      const live = await context.queryClient.ensureQueryData(liveQuery(DEFAULT_ASSUMPTIONS));
+      await context.queryClient.ensureQueryData(planQuery(live.scenario));
+      return;
+    }
+    await context.queryClient.ensureQueryData(planQuery(DEMO_STORE));
+  },
   errorComponent: ({ error }) => (
     <div dir="rtl" className="p-10 text-center">تعذّر حساب الخطة: {error instanceof Error ? error.message : "خطأ غير معروف"}</div>
   ),
@@ -37,11 +50,22 @@ export const Route = createFileRoute("/store")({
 type Status = "open" | "approved" | "dismissed";
 
 function StorePage() {
-  const [scenario, setScenario] = useState<RetailScenario>(DEMO_STORE);
+  const { src } = Route.useSearch();
+  return src === "live" ? <LiveStore /> : <Board key="demo" base={DEMO_STORE} src="demo" />;
+}
+
+function LiveStore() {
+  const [a, setA] = useState<StoreAssumptions>(DEFAULT_ASSUMPTIONS);
+  const { data } = useSuspenseQuery(liveQuery(a));
+  return <Board key={JSON.stringify(a)} base={data.scenario} src="live" facts={data.facts} assumptions={a} onAssumptions={setA} />;
+}
+
+function Board({ base, src, facts, assumptions, onAssumptions }: { base: RetailScenario; src: "demo" | "live"; facts?: DataFact[]; assumptions?: StoreAssumptions; onAssumptions?: (a: StoreAssumptions) => void }) {
+  const [scenario, setScenario] = useState<RetailScenario>(base);
   const [pending, startTransition] = useTransition();
   const { data: plan } = useSuspenseQuery(planQuery(scenario));
   const [statuses, setStatuses] = useState<Record<string, Status>>({});
-  const [cashDraft, setCashDraft] = useState(String(DEMO_STORE.cash));
+  const [cashDraft, setCashDraft] = useState(String(base.cash));
   const cur = scenario.currency;
 
   const update = (next: RetailScenario) => {
@@ -60,10 +84,12 @@ function StorePage() {
         <p className="mt-1 text-xs opacity-60">قرارات الشراء والسيولة</p>
         <nav className="mt-8 space-y-1 text-sm">
           <span className="flex items-center gap-2 rounded-lg bg-ink-foreground/10 px-3 py-2 font-medium"><LayoutDashboard className="size-4" />لوحة القرارات</span>
+          <Link to="/store" search={{}} className={`flex items-center gap-2 rounded-lg px-3 py-2 ${src === "demo" ? "bg-ink-foreground/10 font-medium" : "opacity-75 hover:bg-ink-foreground/10"}`}><Store className="size-4" />متجر تجريبي</Link>
+          <Link to="/store" search={{ src: "live" }} className={`flex items-center gap-2 rounded-lg px-3 py-2 ${src === "live" ? "bg-ink-foreground/10 font-medium" : "opacity-75 hover:bg-ink-foreground/10"}`}><Wallet className="size-4" />متجر الوادي (حقيقي)</Link>
           <a href="#products" className="flex items-center gap-2 rounded-lg px-3 py-2 opacity-75 hover:bg-ink-foreground/10"><Boxes className="size-4" />المنتجات والخطة</a>
         </nav>
         <div className="mt-8 rounded-lg border border-ink-foreground/15 p-3 text-xs opacity-80">
-          بيانات تجريبية لمتجر إلكترونيات. ربط متجرك الحقيقي يأتي في المرحلة القادمة.
+          {src === "live" ? "منتجات ومخزون حقيقية من قاعدة متجر الوادي، مع افتراضات واضحة لما ينقص." : "بيانات تجريبية لمتجر إلكترونيات."}
         </div>
       </aside>
 
@@ -101,9 +127,17 @@ function StorePage() {
                   <Input id="cash" inputMode="numeric" value={cashDraft} onChange={(e) => setCashDraft(e.target.value.replace(/[^\d]/g, ""))} className="w-44 tabular-nums" />
                 </div>
                 <Button type="submit" disabled={pending}>أعد الحساب</Button>
-                <Button type="button" variant="ghost" onClick={() => update(DEMO_STORE)}><RotateCcw className="size-4" />البيانات الأصلية</Button>
+                <Button type="button" variant="ghost" onClick={() => update(base)}><RotateCcw className="size-4" />البيانات الأصلية</Button>
               </form>
             </section>
+
+            {facts && assumptions && onAssumptions && (
+              <>
+                <DataFacts facts={facts} />
+                <AssumptionsForm a={assumptions} onSave={onAssumptions} />
+              </>
+            )}
+            <PartnerOptions scenario={{ ...scenario, cash: base.cash }} onPick={(budget) => update({ ...scenario, cash: budget })} />
 
             <section aria-labelledby="dec-h">
               <h2 id="dec-h" className="mb-3 text-lg font-bold">ما يحتاجك الآن</h2>
@@ -163,5 +197,28 @@ function Kpi({ label, value, sub, tone }: { label: string; value: string; sub?: 
       <div className={`mt-1 text-xl font-bold tabular-nums ${tone === "critical" ? "text-critical" : tone === "warning" ? "text-warning" : ""}`}>{value}</div>
       {sub && <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>}
     </div>
+  );
+}
+
+function AssumptionsForm({ a, onSave }: { a: StoreAssumptions; onSave: (a: StoreAssumptions) => void }) {
+  const [d, setD] = useState({ cash: String(a.cash), cost: String(Math.round(a.costRatio * 100)), cover: String(a.coverDays), lead: String(a.leadTimeDays) });
+  const field = (id: keyof typeof d, label: string) => (
+    <div className="space-y-1">
+      <Label htmlFor={`as-${id}`}>{label}</Label>
+      <Input id={`as-${id}`} inputMode="numeric" value={d[id]} onChange={(e) => setD({ ...d, [id]: e.target.value.replace(/[^\d]/g, "") })} className="w-32 tabular-nums" />
+    </div>
+  );
+  return (
+    <form aria-label="صحّح الافتراضات" className="flex flex-wrap items-end gap-3 rounded-2xl border border-border bg-card p-4" onSubmit={(e) => {
+      e.preventDefault();
+      const clamp = (v: string, lo: number, hi: number, fb: number) => { const n = Number(v); return Number.isFinite(n) && v !== "" ? Math.min(hi, Math.max(lo, n)) : fb; };
+      onSave({ cash: clamp(d.cash, 0, 1e9, a.cash), costRatio: clamp(d.cost, 5, 99, a.costRatio * 100) / 100, coverDays: clamp(d.cover, 1, 365, a.coverDays), leadTimeDays: clamp(d.lead, 0, 90, a.leadTimeDays) });
+    }}>
+      {field("cash", "الكاش المتاح")}
+      {field("cost", "التكلفة % من سعر البيع")}
+      {field("cover", "المخزون يكفي كم يوم؟")}
+      {field("lead", "مهلة المورد (أيام)")}
+      <Button type="submit">احسب على هذه الافتراضات</Button>
+    </form>
   );
 }

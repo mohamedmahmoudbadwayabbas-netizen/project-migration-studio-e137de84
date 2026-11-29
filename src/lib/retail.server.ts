@@ -44,3 +44,9 @@ export async function runAsk(sc: RetailScenario, message: string): Promise<AskRe
     return { reply: "", changes: intent.changes, scenario: null, plan: null, profitDelta: null, error: "تعذّر حساب السيناريو الآن. حاول مرة أخرى بعد قليل." };
   }
 }
+
+export async function runOptions(sc: RetailScenario) {
+  await ensureHighsWasm();
+  const { partnerOptions } = await import("@/engine/retail/options");
+  return partnerOptions(sc);
+}
