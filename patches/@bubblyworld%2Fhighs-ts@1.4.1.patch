@@ -1,0 +1,44 @@
+diff --git a/dist/index.browser.js b/dist/index.browser.js
+--- a/dist/index.browser.js
++++ b/dist/index.browser.js
+@@ -5,6 +5,7 @@
+     const moduleOptions = {
+         print: consoleConfig.log ?? (() => { }),
+         printErr: consoleConfig.error ?? (() => { }),
++        ...(options?.moduleOverrides ?? {}),
+     };
+     return createModule(moduleOptions);
+ }
+diff --git a/dist/index.node.cjs b/dist/index.node.cjs
+--- a/dist/index.node.cjs
++++ b/dist/index.node.cjs
+@@ -9,6 +9,7 @@
+     const moduleOptions = {
+         print: consoleConfig.log ?? (() => { }),
+         printErr: consoleConfig.error ?? (() => { }),
++        ...(options?.moduleOverrides ?? {}),
+     };
+     return createModule(moduleOptions);
+ }
+diff --git a/dist/index.node.js b/dist/index.node.js
+--- a/dist/index.node.js
++++ b/dist/index.node.js
+@@ -7,6 +7,7 @@
+     const moduleOptions = {
+         print: consoleConfig.log ?? (() => { }),
+         printErr: consoleConfig.error ?? (() => { }),
++        ...(options?.moduleOverrides ?? {}),
+     };
+     return createModule(moduleOptions);
+ }
+diff --git a/dist/module.js b/dist/module.js
+--- a/dist/module.js
++++ b/dist/module.js
+@@ -5,6 +5,7 @@
+     const moduleOptions = {
+         print: consoleConfig.log ?? (() => { }),
+         printErr: consoleConfig.error ?? (() => { }),
++        ...(options?.moduleOverrides ?? {}),
+     };
+     return createModule(moduleOptions);
+ }

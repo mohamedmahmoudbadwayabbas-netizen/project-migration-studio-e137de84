@@ -1,0 +1,919 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>محرك ذكاء القرارات — العرض الحي</title>
+    <style>
+      :root {
+        --bg: #faf8f5;
+        --surface: #ffffff;
+        --primary: #064e3b;
+        --primary-hover: #04392b;
+        --border: #d6d3cd;
+        --text: #1c1917;
+        --muted: #57534e;
+        --ok-bg: #ecfdf5;
+        --ok-text: #065f46;
+        --warn-bg: #fef3c7;
+        --warn-text: #92400e;
+        --err-bg: #fef2f2;
+        --err-text: #991b1b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.6;
+      }
+      header {
+        background: var(--primary);
+        color: #ffffff;
+        padding: 1rem 1.5rem;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 1.2rem;
+        font-weight: 700;
+      }
+      .status-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+        font-size: 0.85rem;
+      }
+      .badge {
+        padding: 0.25rem 0.6rem;
+        border-radius: 4px;
+        font-weight: 600;
+        background: rgba(255, 255, 255, 0.16);
+        color: #ffffff;
+      }
+      .badge.ok {
+        background: var(--ok-bg);
+        color: var(--ok-text);
+      }
+      .badge.warn {
+        background: var(--warn-bg);
+        color: var(--warn-text);
+      }
+      .key-input {
+        padding: 0.35rem 0.6rem;
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.12);
+        color: #ffffff;
+        font-size: 0.85rem;
+        width: 240px;
+      }
+      .key-input::placeholder {
+        color: rgba(255, 255, 255, 0.7);
+      }
+      main {
+        max-width: 1120px;
+        margin: 1.5rem auto;
+        padding: 0 1rem 3rem;
+        display: grid;
+        gap: 1.25rem;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 1.25rem;
+      }
+      .card h2 {
+        margin: 0 0 0.75rem;
+        font-size: 1.05rem;
+        color: var(--primary);
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 0.45rem;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+        font-size: 0.9rem;
+        margin-bottom: 0.35rem;
+      }
+      textarea,
+      input[type="text"] {
+        width: 100%;
+        padding: 0.65rem 0.75rem;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        font-family: inherit;
+        font-size: 0.95rem;
+        background: #ffffff;
+        color: var(--text);
+        margin-bottom: 0.9rem;
+      }
+      textarea {
+        min-height: 90px;
+        resize: vertical;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        align-items: center;
+      }
+      button {
+        padding: 0.55rem 1.1rem;
+        border: 1px solid var(--primary);
+        border-radius: 4px;
+        background: var(--primary);
+        color: #ffffff;
+        font-family: inherit;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: var(--primary-hover);
+      }
+      button.secondary {
+        background: #ffffff;
+        color: var(--primary);
+      }
+      button.danger {
+        background: #991b1b;
+        border-color: #991b1b;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      .alert {
+        padding: 0.75rem 1rem;
+        border-radius: 4px;
+        font-size: 0.9rem;
+        display: none;
+      }
+      .alert.error {
+        display: block;
+        background: var(--err-bg);
+        color: var(--err-text);
+        border: 1px solid #fecaca;
+      }
+      .alert.info {
+        display: block;
+        background: var(--ok-bg);
+        color: var(--ok-text);
+        border: 1px solid #a7f3d0;
+      }
+      .alert.warn {
+        display: block;
+        background: var(--warn-bg);
+        color: var(--warn-text);
+        border: 1px solid #fde68a;
+      }
+      .alert ul {
+        margin: 0.4rem 0 0;
+        padding-inline-start: 1.2rem;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+        gap: 1rem;
+      }
+      .metric {
+        padding: 0.85rem;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        background: var(--bg);
+      }
+      .metric-label {
+        font-size: 0.82rem;
+        color: var(--muted);
+      }
+      .metric-value {
+        font-size: 1.35rem;
+        font-weight: 700;
+        color: var(--primary);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.88rem;
+        margin-top: 0.5rem;
+      }
+      th,
+      td {
+        border: 1px solid var(--border);
+        padding: 0.5rem 0.65rem;
+        text-align: right;
+      }
+      th {
+        background: var(--bg);
+        color: var(--primary);
+        font-weight: 700;
+      }
+      pre {
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 0.75rem;
+        overflow-x: auto;
+        font-size: 0.82rem;
+        direction: ltr;
+        text-align: left;
+      }
+      .explanation-box {
+        white-space: pre-wrap;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 0.9rem;
+        font-size: 0.95rem;
+      }
+      .hidden {
+        display: none;
+      }
+      .what-if-btn {
+        margin: 0.15rem;
+        padding: 0.3rem 0.6rem;
+        font-size: 0.75rem;
+        background: #e8f5e9;
+        color: var(--primary);
+        border: 1px solid var(--primary);
+      }
+      .what-if-btn:hover:not(:disabled) {
+        background: var(--primary);
+        color: #ffffff;
+      }
+      .trajectory-table {
+        font-size: 0.8rem;
+      }
+      .trajectory-table th, .trajectory-table td {
+        padding: 0.35rem 0.5rem;
+      }
+      .bulk-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        align-items: center;
+        margin-bottom: 0.75rem;
+        padding: 0.75rem;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+      }
+      .bulk-actions select, .bulk-actions button {
+        padding: 0.4rem 0.75rem;
+        font-size: 0.85rem;
+      }
+      /* Responsive: wide tables scroll inside their card instead of stretching the page */
+      main > * {
+        min-width: 0;
+      }
+      .table-wrap {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+      /* numbers stay left-to-right inside the RTL table (e.g. -6000, 60.0%) */
+      td.num {
+        direction: ltr;
+        unicode-bidi: isolate;
+        text-align: right;
+        white-space: nowrap;
+      }
+      .status-pill {
+        padding: 0.1rem 0.45rem;
+        border-radius: 4px;
+        font-size: 0.8rem;
+        white-space: nowrap;
+      }
+      .status-pending { background: var(--warn-bg); color: var(--warn-text); }
+      .status-approved { background: var(--ok-bg); color: var(--ok-text); }
+      .status-rejected { background: var(--err-bg); color: var(--err-text); }
+      .stale {
+        opacity: 0.45;
+        pointer-events: none;
+      }
+      @media (max-width: 600px) {
+        header { padding: 0.75rem 1rem; }
+        .key-input { width: 100%; }
+        .card { padding: 0.9rem; }
+        th, td { padding: 0.35rem 0.4rem; font-size: 0.8rem; }
+        .metric-value { font-size: 1.1rem; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>محرك ذكاء القرارات الحتمي (MILP + Post-Solve Auditor)</h1>
+      <div class="status-bar">
+        <span id="llm-badge" class="badge">LLM: جاري الفحص...</span>
+        <span id="storage-badge" class="badge">Storage: ...</span>
+        <input
+          id="session-api-key"
+          class="key-input"
+          type="password"
+          placeholder="مفتاح Google AI Studio (اختياري للجلسة)"
+        />
+      </div>
+    </header>
+
+    <main>
+      <div id="error-box" class="alert"></div>
+
+      <section class="card">
+        <h2>1. وصف المشكلة التشغيلية والقيود (بالعربية الحرة)</h2>
+        <label for="tenant-name">اسم المنشأة / المشروع (اختياري)</label>
+        <input id="tenant-name" type="text" placeholder="مثال: متجر الوادي الأخضر" />
+
+        <label for="problem-desc">وصف النشاط والأهداف والموارد</label>
+        <textarea
+          id="problem-desc"
+          placeholder="اكتب هنا طبيعة عملك، المنتجات أو الأنشطة، الأسعار، التكاليف، ورأس المال المتاح..."
+        ></textarea>
+
+        <label for="constraints-text">القيود، السعات، والحدود الزمنية</label>
+        <textarea
+          id="constraints-text"
+          placeholder="اكتب هنا القيود مثل: عدد الأيام، الحد الأقصى للتوصيل اليومي، سعة المخزن، أو الحد الأدنى للطلب..."
+        ></textarea>
+
+        <div class="actions">
+          <button id="btn-solve" type="button">تحويل لرياضيات وحلّ بالمحرك الحتمي</button>
+          <button id="btn-fill-sample" type="button" class="secondary">تعبئة مثال للاختبار</button>
+        </div>
+      </section>
+
+      <div id="results-section" class="hidden">
+        <section class="card">
+          <h2>2. نتائج المحرك الحتمي (HiGHS MILP) والتدقيق الحسابي</h2>
+          <div class="grid-2" style="margin-bottom: 1rem;">
+            <div class="metric">
+              <div class="metric-label">صافي الربح / دالة الهدف (Objective)</div>
+              <div id="metric-objective" class="metric-value">-</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">حالة المدقق المستقل (Independent Auditor)</div>
+              <div id="metric-audit" class="metric-value">-</div>
+            </div>
+          </div>
+
+          <div id="model-warnings" class="alert"></div>
+
+          <label>جدول الأنشطة الموصى بها عبر الفترات</label>
+          <div id="schedule-table-wrap" class="table-wrap"></div>
+
+          <label style="margin-top: 1rem;">الاختناقات والقيود الحاكمة (Bottlenecks)</label>
+          <div id="bottlenecks-wrap" class="table-wrap"></div>
+
+          <label style="margin-top: 1rem;">مسار الموارد (Resource Trajectory)</label>
+          <div id="trajectory-wrap" class="table-wrap"></div>
+        </section>
+
+        <section class="card">
+          <h2>3. التفسير التنفيذي المقيد بالأرقام الحقيقية</h2>
+          <div id="explanation-box" class="explanation-box"></div>
+        </section>
+
+        <section class="card">
+          <h2>4. النموذج الرياضي المستخرج (OntologyGraph)</h2>
+          <pre id="graph-json-box"></pre>
+        </section>
+
+        <section class="card">
+          <h2>5. محاكاة "ماذا لو" ومتابعة المحادثة</h2>
+          <label for="ask-input">اسأل سؤالاً تحليلياً أو جرّب سيناريو ماذا لو</label>
+          <input
+            id="ask-input"
+            type="text"
+            placeholder="مثال: ماذا لو زادت سعة التوصيل اليومية إلى 50؟ أو لماذا هذا الربح؟"
+          />
+          <div class="actions">
+            <button id="btn-ask" type="button">اسأل / نفّذ المحاكاة</button>
+          </div>
+          <div id="ask-answer" class="explanation-box hidden" style="margin-top: 0.9rem;"></div>
+        </section>
+
+        <section class="card">
+          <h2>6. طابور اعتماد القرارات (Decision Queue)</h2>
+          <div class="bulk-actions">
+            <label>فترة الاستهداف: </label>
+            <select id="bulk-period-select">
+              <option value="">كل الفترات</option>
+              <option value="0">الفترة 0 (الحالية)</option>
+            </select>
+            <button type="button" id="btn-bulk-approve" class="secondary">اعتماد الكل</button>
+            <button type="button" id="btn-bulk-reject" class="danger">رفض الكل</button>
+          </div>
+          <div id="queue-wrap" class="table-wrap"></div>
+        </section>
+      </div>
+    </main>
+
+    <script>
+      let currentTenantId = null;
+      let currentCurrency = '';
+
+      const STATUS_AR = { pending: 'قيد الانتظار', approved: 'معتمد', rejected: 'مرفوض' };
+      const KIND_AR = {
+        resource_min: 'حد أدنى لمورد',
+        resource_max: 'حد أقصى لمورد',
+        coupling_leq: 'قيد ربط (≤)',
+        coupling_geq: 'قيد ربط (≥)',
+        coupling_eq: 'قيد ربط (=)',
+      };
+
+      // ---------- safe rendering helpers ----------
+      function esc(value) {
+        return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+        })[c]);
+      }
+
+      function fmt(value, digits = 2) {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return esc(value ?? '—');
+        const v = Math.abs(value) < 1e-9 ? 0 : value;
+        return v.toLocaleString('en-US', { maximumFractionDigits: digits });
+      }
+
+      function fmtMoney(value) {
+        return currentCurrency ? `${fmt(value)} ${currentCurrency}` : fmt(value);
+      }
+
+      // The LLM sometimes still returns Markdown; show it as clean plain text.
+      function stripMarkdown(text) {
+        return String(text ?? '')
+          .replace(/```[a-z]*\n?/gi, '')
+          .replace(/`([^`]*)`/g, '$1')
+          .replace(/\*\*([^*]+)\*\*/g, '$1')
+          .replace(/__([^_]+)__/g, '$1')
+          .replace(/^\s{0,3}#{1,6}\s*/gm, '')
+          .replace(/^\s*[*•]\s+/gm, '- ')
+          .replace(/^\s*-{3,}\s*$/gm, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
+
+      // ---------- messages ----------
+      function showMessage(msg, kind = 'error', items = []) {
+        const box = document.getElementById('error-box');
+        box.textContent = '';
+        if (!msg) {
+          box.className = 'alert';
+          return;
+        }
+        box.className = `alert ${kind}`;
+        const p = document.createElement('div');
+        p.textContent = msg;
+        box.appendChild(p);
+        if (items.length > 0) {
+          const ul = document.createElement('ul');
+          for (const item of items) {
+            const li = document.createElement('li');
+            li.textContent = item;
+            ul.appendChild(li);
+          }
+          box.appendChild(ul);
+        }
+        box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      const showError = (msg, items) => showMessage(msg, 'error', items);
+      const showInfo = (msg) => showMessage(msg, 'info');
+
+      // Turns an API error body into a readable Arabic message (+ conflict list when infeasible).
+      async function readError(res, fallback) {
+        let data = {};
+        try {
+          data = await res.json();
+        } catch {
+          /* non-JSON body */
+        }
+        const items = Array.isArray(data.conflicts) ? data.conflicts.map((c) => c.message_ar) : [];
+        let msg = data.error || fallback;
+        if (msg === 'Validation error') msg = 'البيانات المرسلة غير صالحة.';
+        const err = new Error(msg);
+        err.items = items;
+        return err;
+      }
+
+      function getSessionLlmKey() {
+        return document.getElementById('session-api-key').value.trim();
+      }
+
+      function llmHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        const key = getSessionLlmKey();
+        if (key) headers['x-llm-api-key'] = key;
+        return headers;
+      }
+
+      const tenantPath = () => `/api/tenants/${encodeURIComponent(currentTenantId)}`;
+
+      // ---------- session (survives reload via ?tenant=) ----------
+      function setTenant(id, currency) {
+        currentTenantId = id;
+        currentCurrency = currency || '';
+        const url = id ? `?tenant=${encodeURIComponent(id)}` : location.pathname;
+        history.replaceState(null, '', url);
+      }
+
+      function clearResults() {
+        setTenant(null);
+        const section = document.getElementById('results-section');
+        section.classList.add('hidden');
+        section.classList.remove('stale');
+      }
+
+      // ---------- status ----------
+      async function loadStatus() {
+        try {
+          const res = await fetch('/api/demo/status');
+          const data = await res.json();
+          const llmBadge = document.getElementById('llm-badge');
+          const storageBadge = document.getElementById('storage-badge');
+          llmBadge.textContent = `LLM: ${data.llm} (${data.model})`;
+          llmBadge.className = `badge ${data.llm === 'enabled' ? 'ok' : 'warn'}`;
+          storageBadge.textContent = `Storage: ${data.storage}`;
+        } catch {
+          document.getElementById('llm-badge').textContent = 'LLM: غير متصل';
+        }
+      }
+
+      // ---------- renderers (every dynamic value is escaped) ----------
+      function renderSchedule(activities) {
+        const wrap = document.getElementById('schedule-table-wrap');
+        const keys = Object.keys(activities || {});
+        if (keys.length === 0) {
+          wrap.innerHTML = '<p>لا توجد أنشطة.</p>';
+          return;
+        }
+        const periods = activities[keys[0]].length;
+        let html = '<table><thead><tr><th>النشاط</th>';
+        for (let t = 0; t < periods; t++) html += `<th>فترة ${t}</th>`;
+        html += '</tr></thead><tbody>';
+        for (const k of keys) {
+          html += `<tr><td><strong>${esc(k)}</strong></td>`;
+          for (let t = 0; t < periods; t++) html += `<td class="num">${fmt(activities[k][t])}</td>`;
+          html += '</tr>';
+        }
+        html += '</tbody></table>';
+        wrap.innerHTML = html;
+      }
+
+      function renderBottlenecks(bottlenecks) {
+        const wrap = document.getElementById('bottlenecks-wrap');
+        if (!bottlenecks || bottlenecks.length === 0) {
+          wrap.innerHTML = '<p>لا توجد اختناقات مقيدة في هذا الحل.</p>';
+          return;
+        }
+        let html =
+          '<table><thead><tr><th>النوع</th><th>المعرف</th><th>الفترة</th><th>القيمة</th><th>الحد</th><th>Slack</th><th>قيمة الوحدة الإضافية</th></tr></thead><tbody>';
+        for (const b of bottlenecks) {
+          const sp = b.shadow_price === null || b.shadow_price === undefined ? '—' : fmt(b.shadow_price, 4);
+          html += `<tr><td>${esc(KIND_AR[b.kind] || b.kind)}</td><td>${esc(b.id)}</td><td class="num">${esc(b.period)}</td><td class="num">${fmt(b.value)}</td><td class="num">${fmt(b.bound)}</td><td class="num">${fmt(b.slack)}</td><td class="num">${sp}</td></tr>`;
+        }
+        html += '</tbody></table>';
+        wrap.innerHTML = html;
+      }
+
+      function renderTrajectory(trajectory) {
+        const wrap = document.getElementById('trajectory-wrap');
+        if (!trajectory || trajectory.length === 0) {
+          wrap.innerHTML = '<p>لا توجد بيانات مسار موارد.</p>';
+          return;
+        }
+        let maxPeriods = 0;
+        for (const rt of trajectory) {
+          if (Array.isArray(rt.balances) && rt.balances.length > maxPeriods) maxPeriods = rt.balances.length;
+        }
+        let html = '<table class="trajectory-table"><thead><tr><th>المورد</th><th>النوع</th>';
+        for (let t = 0; t < maxPeriods; t++) html += `<th>فترة ${t}</th>`;
+        html += '<th>الحد الأقصى</th><th>الإشغال %</th><th>Slack min</th><th>Slack max</th></tr></thead><tbody>';
+        const list = (arr, suffix = '') =>
+          Array.isArray(arr) && arr.length > 0
+            ? arr.map((v) => (typeof v === 'number' ? fmt(v, 1) + suffix : '—')).join('، ')
+            : '—';
+        for (const rt of trajectory) {
+          html += `<tr><td><strong>${esc(rt.resource_id)}</strong></td><td>${rt.type === 'accumulating' ? 'تراكمي' : 'سعة لحظية'}</td>`;
+          for (let t = 0; t < maxPeriods; t++) html += `<td class="num">${fmt(rt.balances?.[t])}</td>`;
+          html += `<td class="num">${typeof rt.max_bound === 'number' ? fmt(rt.max_bound) : '—'}</td>`;
+          html += `<td class="num">${list(rt.utilization_pct, '%')}</td>`;
+          html += `<td class="num">${list(rt.soft_min_slacks)}</td><td class="num">${list(rt.soft_max_slacks)}</td></tr>`;
+        }
+        html += '</tbody></table>';
+        wrap.innerHTML = html;
+      }
+
+      function renderQueue(proposals) {
+        const wrap = document.getElementById('queue-wrap');
+        if (!proposals || proposals.length === 0) {
+          wrap.innerHTML = '<p>لا توجد قرارات موجبة في الطابور.</p>';
+          return;
+        }
+        let html =
+          '<table><thead><tr><th>النشاط</th><th>الفترة</th><th>الكمية</th><th>الأثر على الربح</th><th>الحالة</th><th>إجراء</th><th>ماذا لو</th></tr></thead><tbody>';
+        for (const p of proposals) {
+          const pending = p.status === 'pending';
+          const actionsHtml = pending
+            ? `<button type="button" data-act="approve" data-id="${esc(p.id)}">اعتماد</button>
+               <button type="button" class="danger" data-act="reject" data-id="${esc(p.id)}">رفض</button>`
+            : `<span>${esc(STATUS_AR[p.status] || p.status)}</span>`;
+          const attrs = `data-activity="${esc(p.activity_id)}" data-period="${esc(p.period)}" data-qty="${esc(p.recommended_quantity)}"`;
+          // quick what-ifs only make sense for decisions that are still open
+          const whatIfHtml = pending
+            ? `<button type="button" class="what-if-btn" data-act="whatif" data-factor="1.1" ${attrs}>+10%</button>
+               <button type="button" class="what-if-btn" data-act="whatif" data-factor="0.9" ${attrs}>-10%</button>
+               <button type="button" class="what-if-btn" data-act="whatif" data-factor="0" ${attrs}>صفر</button>`
+            : '—';
+          html += `<tr>
+            <td>${esc(p.activity_id)}</td>
+            <td class="num">${esc(p.period)}</td>
+            <td class="num">${fmt(p.recommended_quantity)}</td>
+            <td class="num">${fmtMoney(p.expected_profit_contribution)}</td>
+            <td><span class="status-pill status-${esc(p.status)}">${esc(STATUS_AR[p.status] || p.status)}</span></td>
+            <td>${actionsHtml}</td>
+            <td>${whatIfHtml}</td>
+          </tr>`;
+        }
+        html += '</tbody></table>';
+        wrap.innerHTML = html;
+      }
+
+      function renderModelWarnings(warnings) {
+        const box = document.getElementById('model-warnings');
+        box.textContent = '';
+        if (!warnings || warnings.length === 0) {
+          box.className = 'alert';
+          return;
+        }
+        box.className = 'alert warn';
+        const title = document.createElement('div');
+        title.textContent = 'تحذير: النموذج المستخرج قد لا يعكس نشاطك بدقة. راجع النقاط التالية قبل الاعتماد:';
+        box.appendChild(title);
+        const ul = document.createElement('ul');
+        for (const w of warnings) {
+          const li = document.createElement('li');
+          li.textContent = w;
+          ul.appendChild(li);
+        }
+        box.appendChild(ul);
+      }
+
+      function populatePeriodSelect(periods) {
+        const select = document.getElementById('bulk-period-select');
+        while (select.options.length > 2) select.remove(2);
+        for (let t = 1; t < periods; t++) {
+          const opt = document.createElement('option');
+          opt.value = String(t);
+          opt.textContent = `الفترة ${t}`;
+          select.appendChild(opt);
+        }
+        select.value = '';
+      }
+
+      function periodsOf(activities) {
+        const keys = Object.keys(activities || {});
+        return keys.length ? activities[keys[0]].length : 0;
+      }
+
+      function renderRun(data) {
+        const section = document.getElementById('results-section');
+        section.classList.remove('hidden', 'stale');
+        const sol = data.run.solution_json;
+        document.getElementById('metric-objective').textContent = fmtMoney(data.run.objective_value);
+        renderSchedule(sol.activities);
+        renderBottlenecks(data.bottlenecks);
+        renderTrajectory(data.resource_trajectory || sol.resource_trajectory);
+        if (data.graph) document.getElementById('graph-json-box').textContent = JSON.stringify(data.graph, null, 2);
+        renderQueue(data.proposals);
+        populatePeriodSelect(periodsOf(sol.activities));
+      }
+
+      async function refreshQueue() {
+        const listRes = await fetch(`${tenantPath()}/decisions`);
+        if (!listRes.ok) throw await readError(listRes, 'تعذّر تحميل طابور القرارات');
+        const listJson = await listRes.json();
+        renderQueue(listJson.decisions);
+      }
+
+      // ---------- decisions ----------
+      async function decideItem(decisionId, action) {
+        if (!currentTenantId) return;
+        showMessage('');
+        try {
+          const res = await fetch(`${tenantPath()}/decisions/${encodeURIComponent(decisionId)}/decide`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+          });
+          if (!res.ok) throw await readError(res, 'فشل تحديث القرار');
+          await refreshQueue();
+          showInfo(action === 'approve' ? 'تم اعتماد القرار.' : 'تم رفض القرار.');
+        } catch (err) {
+          showError(err.message, err.items);
+        }
+      }
+
+      async function bulkDecide(action) {
+        if (!currentTenantId) return;
+        showMessage('');
+        const periodSelect = document.getElementById('bulk-period-select');
+        const period = periodSelect.value === '' ? undefined : parseInt(periodSelect.value, 10);
+        try {
+          const res = await fetch(`${tenantPath()}/decisions/bulk-decide`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, period }),
+          });
+          if (!res.ok) throw await readError(res, 'فشل التنفيذ الجماعي');
+          const data = await res.json();
+          await refreshQueue();
+          showInfo(`تم ${action === 'approve' ? 'اعتماد' : 'رفض'} ${data.updated_count} قرار(ات).`);
+        } catch (err) {
+          showError(err.message, err.items);
+        }
+      }
+
+      // Deterministic quick what-if: pins ONE activity in ONE period (no LLM involved).
+      async function quickWhatIf(activityId, period, qty, factor) {
+        if (!currentTenantId) return;
+        showMessage('');
+        const value = factor === 0 ? 0 : Math.round(qty * factor * 1e6) / 1e6;
+        const box = document.getElementById('ask-answer');
+        try {
+          const res = await fetch(`${tenantPath()}/what-if`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mutations: [{ type: 'set_activity_period', id: activityId, period, value }],
+            }),
+          });
+          if (!res.ok) throw await readError(res, 'تعذّر تنفيذ المحاكاة');
+          const w = await res.json();
+          const delta = w.objectiveDelta;
+          box.classList.remove('hidden');
+          box.textContent = [
+            `سيناريو: ${activityId} في الفترة ${period} = ${fmt(value)} (بدلاً من ${fmt(qty)})`,
+            `صافي الربح الحالي: ${fmtMoney(w.baseline.solution.objective_value)}`,
+            `صافي الربح في السيناريو: ${fmtMoney(w.scenario.solution.objective_value)}`,
+            `الفرق: ${delta >= 0 ? '+' : ''}${fmtMoney(delta)}`,
+            'ملاحظة: هذه محاكاة فقط ولم تُغيّر الخطة المعتمدة.',
+          ].join('\n');
+          box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (err) {
+          showError(err.message, err.items);
+        }
+      }
+
+      document.getElementById('queue-wrap').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const act = btn.dataset.act;
+        if (act === 'approve' || act === 'reject') {
+          decideItem(btn.dataset.id, act);
+        } else if (act === 'whatif') {
+          quickWhatIf(
+            btn.dataset.activity,
+            parseInt(btn.dataset.period, 10),
+            Number(btn.dataset.qty),
+            Number(btn.dataset.factor),
+          );
+        }
+      });
+
+      document.getElementById('btn-bulk-approve').addEventListener('click', () => bulkDecide('approve'));
+      document.getElementById('btn-bulk-reject').addEventListener('click', () => bulkDecide('reject'));
+
+      document.getElementById('btn-fill-sample').addEventListener('click', () => {
+        document.getElementById('tenant-name').value = 'متجر الوادي الأخضر';
+        document.getElementById('problem-desc').value =
+          'لدينا متجر تجزئة يبيع منتج زيت الزيتون بسعر 200 جنيه وتكلفة شراء 120 جنيه. المخزون الحالي 15 وحدة، ورأس المال المتاح 3000 جنيه.';
+        document.getElementById('constraints-text').value =
+          'أفق التخطيط 3 أيام. الحد الأقصى للتوصيل اليومي 25 وحدة، وأقصى طلب يومي متوقع 30 وحدة. الحد الأدنى لطلب الشراء من المورد 10 وحدات ويصل في اليوم التالي.';
+      });
+
+      // ---------- onboarding + solve ----------
+      document.getElementById('btn-solve').addEventListener('click', async () => {
+        showMessage('');
+        const problemDescription = document.getElementById('problem-desc').value.trim();
+        const constraintsText = document.getElementById('constraints-text').value.trim();
+        const tenantName = document.getElementById('tenant-name').value.trim() || undefined;
+        if (!problemDescription || !constraintsText) {
+          showError('يرجى كتابة وصف المشكلة والقيود أولاً.');
+          return;
+        }
+
+        const btn = document.getElementById('btn-solve');
+        btn.disabled = true;
+        btn.textContent = 'جاري التحويل والحل...';
+        // previous results must not stay actionable while a new problem is being solved
+        document.getElementById('results-section').classList.add('stale');
+
+        try {
+          const res = await fetch('/api/demo/chat-onboard', {
+            method: 'POST',
+            headers: llmHeaders(),
+            body: JSON.stringify({ problemDescription, constraintsText, tenantName }),
+          });
+          if (!res.ok) throw await readError(res, 'فشل التنفيذ');
+          const data = await res.json();
+
+          setTenant(data.tenant.id, data.tenant.currency);
+          renderRun(data);
+          const warnings = data.model_warnings || [];
+          document.getElementById('metric-audit').textContent = data.audit_passed
+            ? 'Audit Passed ✓'
+            : warnings.length > 0
+              ? 'تحذير: النموذج مشكوك فيه'
+              : 'Audit Failed';
+          renderModelWarnings(warnings);
+          document.getElementById('explanation-box').textContent = stripMarkdown(data.explanation);
+          document.getElementById('ask-answer').classList.add('hidden');
+        } catch (err) {
+          clearResults();
+          showError(err.message, err.items);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'تحويل لرياضيات وحلّ بالمحرك الحتمي';
+        }
+      });
+
+      // ---------- free-text questions ----------
+      document.getElementById('btn-ask').addEventListener('click', async () => {
+        if (!currentTenantId) return;
+        showMessage('');
+        const question = document.getElementById('ask-input').value.trim();
+        if (!question) return;
+
+        const btn = document.getElementById('btn-ask');
+        btn.disabled = true;
+        try {
+          const res = await fetch(`${tenantPath()}/ask`, {
+            method: 'POST',
+            headers: llmHeaders(),
+            body: JSON.stringify({ question }),
+          });
+          if (!res.ok) throw await readError(res, 'فشل الاستعلام');
+          const data = await res.json();
+
+          const box = document.getElementById('ask-answer');
+          box.classList.remove('hidden');
+          let text = stripMarkdown(data.answer);
+          if (data.mode === 'what_if' && data.whatIf) {
+            const w = data.whatIf;
+            text += `\n\nمقارنة السيناريو:\nالحالي: ${fmtMoney(w.baseline.solution.objective_value)}\nالسيناريو: ${fmtMoney(w.scenario.solution.objective_value)}\nالفرق: ${w.objectiveDelta >= 0 ? '+' : ''}${fmtMoney(w.objectiveDelta)}`;
+          }
+          box.textContent = text;
+
+          if (data.mode === 'mutate' && data.run) {
+            renderRun(data);
+          }
+        } catch (err) {
+          showError(err.message, err.items);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      // ---------- restore the session after a reload ----------
+      async function restoreSession() {
+        const id = new URLSearchParams(location.search).get('tenant');
+        if (!id) return;
+        try {
+          currentTenantId = id;
+          const [graphRes, decRes] = await Promise.all([
+            fetch(`${tenantPath()}/graph`),
+            fetch(`${tenantPath()}/decisions`),
+          ]);
+          if (!graphRes.ok || !decRes.ok) throw new Error('not found');
+          const graphJson = await graphRes.json();
+          const decJson = await decRes.json();
+          setTenant(id, 'EGP');
+          const section = document.getElementById('results-section');
+          section.classList.remove('hidden', 'stale');
+          document.getElementById('graph-json-box').textContent = JSON.stringify(graphJson.graph, null, 2);
+          document.getElementById('schedule-table-wrap').innerHTML =
+            '<p>تمت استعادة الجلسة: يظهر النموذج وطابور القرارات المحفوظ. أعد الحل لعرض الجدول والاختناقات.</p>';
+          document.getElementById('bottlenecks-wrap').innerHTML = '';
+          document.getElementById('trajectory-wrap').innerHTML = '';
+          document.getElementById('metric-objective').textContent = '—';
+          document.getElementById('metric-audit').textContent = '—';
+          renderQueue(decJson.decisions);
+          populatePeriodSelect(graphJson.graph?.horizon?.periods ?? 0);
+        } catch {
+          clearResults();
+          showError('تعذّر استعادة الجلسة السابقة (ربما أُعيد تشغيل الخادم). ابدأ من جديد.');
+        }
+      }
+
+      loadStatus();
+      restoreSession();
+    </script>
+  </body>
+</html>

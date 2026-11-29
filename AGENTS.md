@@ -28,3 +28,11 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Decision engine (imported project)
+- Engine code lives in `src/engine/` (server-only), tests in `src/test/engine/` (`// @vitest-environment node`). Why: ported from a standalone node:http service; keep its logic intact.
+- All `/api/*` paths go through `src/routes/api/$.ts` into the original router via `src/engine/http-shim.ts`. Why: preserves the original public API paths and error mapping.
+- `/demo` serves `src/engine/demo.html` raw; `/health` is its own route. Why: keep the original Arabic demo UI unchanged.
+- HiGHS wasm: production loads it as a build-time module (`highs-wasm.server.ts`, vite plugin `highs-wasm-module`, `patches/@bubblyworld%2Fhighs-ts@1.4.1.patch` adding `moduleOverrides`). Why: the Worker blocks runtime wasm compilation; removing any of these breaks solving after publish only.
+- Default LLM is the Lovable AI Gateway (`gateway-llm-provider.ts`); a per-request user key (`x-llm-api-key` / `llmApiKey`) still uses the OpenAI-compatible provider. Why: preserve the original override.
+- Storage: `ENGINE_SUPABASE_URL` + `ENGINE_SUPABASE_SERVICE_ROLE_KEY` (user's own Supabase, schema in `db/schema.sql`), else in-memory. Nibras store reads `NIBRAS_SUPABASE_*`, falling back to the engine pair. Why: Lovable Cloud enabling was blocked by the user's tool preference.

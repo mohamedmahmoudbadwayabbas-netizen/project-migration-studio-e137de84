@@ -1,0 +1,86 @@
+[
+ {
+  "capability": "code: MILP decision engine (compiler, auditor, analyzer, simulator, queue, backtest, templates, grounding)",
+  "source": "src/*.ts",
+  "outcome": "port to server-only modules",
+  "status": "verified",
+  "next_action": "31 original tests pass; solve verified on Worker runtime"
+ },
+ {
+  "capability": "public HTTP API /api/*, /health",
+  "source": "src/server.ts node:http",
+  "outcome": "server routes",
+  "status": "verified",
+  "next_action": "/api/* + /health respond in dev and Worker build"
+ },
+ {
+  "capability": "Arabic demo UI /demo",
+  "source": "public/demo.html",
+  "outcome": "serve at /demo",
+  "status": "verified",
+  "next_action": "/demo renders"
+ },
+ {
+  "capability": "schema (5 tables)",
+  "source": "db/schema.sql",
+  "outcome": "migrate to Lovable Cloud",
+  "status": "blocked",
+  "next_action": "Lovable Cloud enable blocked by user tool preference; uses ENGINE_SUPABASE_* with db/schema.sql"
+ },
+ {
+  "capability": "records",
+  "source": "Supabase",
+  "outcome": "migrate",
+  "status": "pending",
+  "next_action": "request CSV exports after preview"
+ },
+ {
+  "capability": "auth identities",
+  "source": "none (API key only, no user accounts)",
+  "outcome": "not applicable",
+  "status": "verified",
+  "next_action": ""
+ },
+ {
+  "capability": "authorization: optional ENGINE_API_KEY",
+  "source": "server.ts",
+  "outcome": "preserve",
+  "status": "implemented",
+  "next_action": "ENGINE_API_KEY secret optional"
+ },
+ {
+  "capability": "LLM (OpenAI-compatible, Gemini)",
+  "source": "llm-provider.ts",
+  "outcome": "default via Lovable AI Gateway; keep per-request user key override",
+  "status": "verified",
+  "next_action": "gateway explain/ask verified in dev"
+ },
+ {
+  "capability": "Nibras live store connector (external Supabase products/orders)",
+  "source": "nibras-connector.ts",
+  "outcome": "preserve via NIBRAS_SUPABASE_URL / NIBRAS_SUPABASE_SERVICE_ROLE_KEY",
+  "status": "pending",
+  "next_action": "user supplies store credentials"
+ },
+ {
+  "capability": "webhooks outbound",
+  "source": "queue webhook_payload stored only",
+  "outcome": "preserve",
+  "status": "implemented",
+  "next_action": ""
+ },
+ {
+  "capability": "tests (vitest)",
+  "source": "tests/",
+  "outcome": "port",
+  "status": "in_progress",
+  "next_action": ""
+ },
+ {
+  "capability": "cutover",
+  "source": "",
+  "outcome": "new base URL for API callers",
+  "status": "pending",
+  "next_action": "publish"
+ }
+]
