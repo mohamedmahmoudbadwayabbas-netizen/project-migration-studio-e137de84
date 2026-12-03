@@ -125,6 +125,7 @@ async function solveCore(sc: RetailScenario, opts: SolveOpts = {}): Promise<Core
 
 const r0 = (n: number) => Math.round(n);
 const fmt = (n: number, cur: string) => `${Math.round(n).toLocaleString('en-US')} ${cur === 'EGP' ? 'ج.م' : cur}`;
+const fmtCover = (cover: number) => (Number.isFinite(cover) ? `${cover.toFixed(1)} يوم` : 'فترة غير محدودة (صفر مبيعات)');
 
 export async function optimizeRetail(input: RetailScenario): Promise<RetailPlan> {
   const sc = RetailScenarioSchema.parse(input);
@@ -165,14 +166,15 @@ export async function optimizeRetail(input: RetailScenario): Promise<RetailPlan>
         severity: urgent ? 'critical' : 'info',
         skuId: s.id,
         title: `اطلب ${row.x} قطعة من «${s.name}»${row.bulk ? ' بعرض الكمية' : ''}`,
-        detail: `المخزون يغطي ${cover.toFixed(1)} يوم والمورد «${s.supplier}» يحتاج ${s.leadTimeDays} يوم. التكلفة ${fmt(row.cost, sc.currency)}.`,
+        detail: `المخزون يغطي ${fmtCover(cover)} والمورد «${s.supplier}» يحتاج ${s.leadTimeDays} يوم. التكلفة ${fmt(row.cost, sc.currency)}.`,
         impact: r0((baseLost - lost) * (s.price - s.cost)),
       });
-    } else if (cover < s.leadTimeDays && s.dailyDemand > 0) {
+    } else if (cover < H && lost > 0.5 && s.dailyDemand > 0) {
+      const urgent = cover < s.leadTimeDays;
       decisions.push({
         id: `risk_${s.id}`,
         kind: 'stockout_risk',
-        severity: 'warning',
+        severity: urgent ? 'critical' : 'warning',
         skuId: s.id,
         title: `«${s.name}» سينفد خلال ${cover.toFixed(1)} يوم ولم يُموَّل شراؤه`,
         detail: `السيولة أو المساحة أعطت أولوية لأصناف أربح. زيادة الكاش قد تغيّر ذلك.`,
@@ -184,26 +186,32 @@ export async function optimizeRetail(input: RetailScenario): Promise<RetailPlan>
       const alt = await solveCore(sc, { forceOffer: { skuId: s.id, take: !row.bulk } }).catch(() => null);
       if (!alt) {
         decisions.push({
-          id: `offer_${s.id}`, kind: 'reject_offer', severity: 'info', skuId: s.id,
+          id: `offer_${s.id}`,
+          kind: 'reject_offer',
+          severity: 'info',
+          skuId: s.id,
           title: `ارفض عرض «${s.supplier}»: ${s.bulkOffer.minQty} قطعة بخصم ${s.bulkOffer.discountPct}%`,
           detail: `الكاش أو مساحة المخزن الحالية لا تسمح بهذه الكمية أصلًا.`,
           impact: 0,
         });
       } else {
-      const diff = best.profit - alt.profit;
-      decisions.push({
-        id: `offer_${s.id}`,
-        kind: row.bulk ? 'accept_offer' : 'reject_offer',
-        severity: row.bulk ? 'info' : 'warning',
-        skuId: s.id,
-        title: row.bulk
-          ? `اقبل عرض «${s.supplier}»: ${s.bulkOffer.minQty} قطعة بخصم ${s.bulkOffer.discountPct}%`
-          : `ارفض عرض «${s.supplier}»: ${s.bulkOffer.minQty} قطعة بخصم ${s.bulkOffer.discountPct}%`,
-        detail: row.bulk
-          ? `العرض يزيد الربح المتوقع ${fmt(diff, sc.currency)} مقارنة برفضه.`
-          : `قبوله يحبس كاشًا في «${s.name}» ويخفض الربح المتوقع ${fmt(diff, sc.currency)} مقارنة بتوجيه المبلغ لأصناف أسرع دورانًا.`,
-        impact: r0(diff),
-      });
+        const diff = best.profit - alt.profit;
+        const diffRounded = r0(diff);
+        decisions.push({
+          id: `offer_${s.id}`,
+          kind: row.bulk ? 'accept_offer' : 'reject_offer',
+          severity: row.bulk ? 'info' : 'warning',
+          skuId: s.id,
+          title: row.bulk
+            ? `اقبل عرض «${s.supplier}»: ${s.bulkOffer.minQty} قطعة بخصم ${s.bulkOffer.discountPct}%`
+            : `ارفض عرض «${s.supplier}»: ${s.bulkOffer.minQty} قطعة بخصم ${s.bulkOffer.discountPct}%`,
+          detail: row.bulk
+            ? `العرض يزيد الربح المتوقع ${fmt(Math.max(diff, 0), sc.currency)} مقارنة برفضه.`
+            : diffRounded > 0
+              ? `قبوله يحبس كاشًا في «${s.name}» ويخفض الربح المتوقع ${fmt(diffRounded, sc.currency)} مقارنة بتوجيه المبلغ لأصناف أسرع دورانًا.`
+              : `لا يحقق عائدًا إضافيًا مقارنة بتوجيه السيولة لأصناف أخرى أسرع دورانًا.`,
+          impact: diffRounded,
+        });
       }
     }
 
@@ -217,7 +225,9 @@ export async function optimizeRetail(input: RetailScenario): Promise<RetailPlan>
         severity: 'warning',
         skuId: s.id,
         title: `«${s.name}» راكد: ${r0(excess)} قطعة فائضة`,
-        detail: `المخزون يكفي ${Math.round(cover)} يومًا. فك ${fmt(tied, sc.currency)} بعرض أو باقة يحرر سيولة لأصناف سريعة.`,
+        detail: Number.isFinite(cover)
+          ? `المخزون يكفي ${Math.round(cover)} يومًا. فك ${fmt(tied, sc.currency)} بعرض أو باقة يحرر سيولة لأصناف سريعة.`
+          : `لا توجد مبيعات مسجلة لهذا الصنف حاليًا. فك ${fmt(tied, sc.currency)} بعرض أو باقة يحرر سيولة لأصناف سريعة.`,
         impact: r0(tied),
       });
     }
