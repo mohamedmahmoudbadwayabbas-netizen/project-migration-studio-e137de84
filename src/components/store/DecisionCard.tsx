@@ -9,6 +9,8 @@ const KIND = {
   reject_offer: { icon: Ban, label: "رفض عرض", badgeBg: "bg-warning/15 text-warning" },
   accept_offer: { icon: BadgePercent, label: "قبول عرض", badgeBg: "bg-success/15 text-success" },
   clearance: { icon: Tag, label: "تسييل مخزون", badgeBg: "bg-warning/15 text-warning" },
+  missing_data: { icon: AlertTriangle, label: "بيانات ناقصة", badgeBg: "bg-warning/15 text-warning" },
+  expiry_markdown: { icon: BadgePercent, label: "تخفيض صلاحية", badgeBg: "bg-critical/15 text-critical" },
 } as const;
 
 const SEV = {

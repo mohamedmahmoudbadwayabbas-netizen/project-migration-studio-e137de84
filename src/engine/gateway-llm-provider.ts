@@ -12,7 +12,7 @@ function stripMarkdownFences(raw: string): string {
 
 /** LLMProvider backed by the Lovable AI Gateway (default when no user key is supplied). */
 export class GatewayLLMProvider implements LLMProvider {
-  private async call(systemPrompt: string, userPrompt: string, jsonMode: boolean): Promise<string> {
+  private async call(systemPrompt: string, userPrompt: string, jsonMode: boolean, temperature?: number): Promise<string> {
     try {
       const response = await generateResponse({
         model: GATEWAY_MODEL,
@@ -24,6 +24,7 @@ export class GatewayLLMProvider implements LLMProvider {
           },
         ],
         ...(jsonMode ? { text: { format: { type: 'json_object' as const } } } : {}),
+        ...(temperature !== undefined ? { temperature } : {}),
       });
       let text = '';
       for (const item of response.output ?? []) {
@@ -45,8 +46,8 @@ export class GatewayLLMProvider implements LLMProvider {
     }
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string): Promise<unknown> {
-    const content = stripMarkdownFences(await this.call(systemPrompt, userPrompt, true));
+  async completeJson(systemPrompt: string, userPrompt: string, options?: { temperature?: number }): Promise<unknown> {
+    const content = stripMarkdownFences(await this.call(systemPrompt, userPrompt, true, options?.temperature));
     try {
       return JSON.parse(content) as unknown;
     } catch (err) {

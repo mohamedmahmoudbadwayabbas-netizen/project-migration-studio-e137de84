@@ -14,7 +14,7 @@ import {
 } from './schema.js';
 
 export interface LLMProvider {
-  completeJson(systemPrompt: string, userPrompt: string): Promise<unknown>;
+  completeJson(systemPrompt: string, userPrompt: string, options?: { temperature?: number }): Promise<unknown>;
   completeText(systemPrompt: string, userPrompt: string): Promise<string>;
 }
 

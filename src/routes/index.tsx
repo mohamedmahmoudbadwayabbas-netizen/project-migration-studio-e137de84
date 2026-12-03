@@ -98,7 +98,7 @@ function Index() {
               className="inline-flex items-center gap-2 rounded-xl border border-ink-foreground/20 bg-ink-foreground/10 px-5 py-3 text-sm font-semibold text-ink-foreground transition-colors hover:bg-ink-foreground/20"
             >
               <Wallet className="size-4" />
-              متجر الوادي (بيانات حية)
+              ربط متجر حي (Live Sync)
             </Link>
             <a
               href="/demo"

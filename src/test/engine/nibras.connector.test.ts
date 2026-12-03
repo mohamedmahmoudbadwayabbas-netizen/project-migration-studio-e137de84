@@ -16,7 +16,7 @@ const MOCK_STORE_DATA: NibrasStoreDataInput = {
   products: [
     {
       id: 'olive-oil-1l',
-      name: 'Al-Wadi Olive Oil 1L',
+      name: 'Demo Olive Oil 1L',
       price: 200,
       cost_price: 120,
       stock_quantity: 5, // low stock!
@@ -61,7 +61,7 @@ const OPERATIONAL_CONFIG: NibrasOperationalConfigInput = {
   stockout_penalty: 50,
 };
 
-describe('Decision Engine Phase 6 — Al-Wadi Al-Akhdar & Nibras Live Connector', () => {
+describe('Decision Engine Phase 6 — Demo Store & Nibras Live Connector', () => {
   const serversToClose: Array<ReturnType<typeof createDecisionEngineServer>> = [];
 
   afterAll(async () => {

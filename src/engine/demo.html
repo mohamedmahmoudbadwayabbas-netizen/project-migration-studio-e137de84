@@ -330,7 +330,7 @@
       <section class="card">
         <h2>1. وصف المشكلة التشغيلية والقيود (بالعربية الحرة)</h2>
         <label for="tenant-name">اسم المنشأة / المشروع (اختياري)</label>
-        <input id="tenant-name" type="text" placeholder="مثال: متجر الوادي الأخضر" />
+        <input id="tenant-name" type="text" placeholder="مثال: متجر المعاينة - Demo Store" />
 
         <label for="problem-desc">وصف النشاط والأهداف والموارد</label>
         <textarea
@@ -791,7 +791,7 @@
       document.getElementById('btn-bulk-reject').addEventListener('click', () => bulkDecide('reject'));
 
       document.getElementById('btn-fill-sample').addEventListener('click', () => {
-        document.getElementById('tenant-name').value = 'متجر الوادي الأخضر';
+        document.getElementById('tenant-name').value = 'متجر المعاينة - Demo Store';
         document.getElementById('problem-desc').value =
           'لدينا متجر تجزئة يبيع منتج زيت الزيتون بسعر 200 جنيه وتكلفة شراء 120 جنيه. المخزون الحالي 15 وحدة، ورأس المال المتاح 3000 جنيه.';
         document.getElementById('constraints-text').value =

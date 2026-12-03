@@ -7,8 +7,12 @@ import type {
   QueuedDecisionRecord,
   SolverRunRecord,
   StateSnapshotRecord,
+  TenantApiKeyRecord,
+  PurchaseOrderRecord,
   TenantRecord,
+  WebhookEndpointRecord,
 } from './repository.js';
+import type { PlatformConnectionRecord, PlatformId } from './connectors/types.js';
 import { OntologyGraphSchema, type OntologyGraph } from './schema.js';
 
 export interface SupabaseConfig {
@@ -57,6 +61,32 @@ export class SupabaseDecisionRepository implements DecisionEngineRepository {
     return JSON.parse(text) as T;
   }
 
+  async verifyTenantApiKey(keyHash: string): Promise<TenantApiKeyRecord | null> {
+    const rows = await this.request<TenantApiKeyRecord[]>(
+      `/tenant_api_keys?key_hash=eq.${encodeURIComponent(keyHash)}&revoked_at=is.null&limit=1`,
+    );
+    return rows[0] ?? null;
+  }
+
+  async checkAndIncrementLlmUsage(
+    tenantId: string,
+    dailyLimit: number,
+  ): Promise<{ allowed: boolean; callsCount: number }> {
+    const rows = await this.request<Array<{ allowed: boolean; calls_count: number }>>(
+      '/rpc/increment_llm_usage_atomic',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          p_tenant_id: tenantId,
+          p_daily_limit: dailyLimit,
+        }),
+      },
+    );
+    const first = rows[0];
+    if (!first) return { allowed: false, callsCount: dailyLimit };
+    return { allowed: first.allowed, callsCount: first.calls_count };
+  }
+
   async createTenant(
     input: CreateTenantInput,
     initialGraph: OntologyGraph,
@@ -69,6 +99,7 @@ export class SupabaseDecisionRepository implements DecisionEngineRepository {
         id: input.id,
         name: input.name,
         currency: input.currency ?? 'USD',
+        environment: input.environment ?? 'live',
         webhook_url: input.webhook_url ?? null,
       }),
     });
@@ -102,31 +133,13 @@ export class SupabaseDecisionRepository implements DecisionEngineRepository {
 
   async saveGraphVersion(tenantId: string, graph: OntologyGraph): Promise<OntologyGraphRecord> {
     const validatedGraph = OntologyGraphSchema.parse(graph);
-
-    const latest = await this.request<Array<{ version: number }>>(
-      `/ontology_graphs?tenant_id=eq.${encodeURIComponent(tenantId)}&select=version&order=version.desc&limit=1`,
-    );
-    const nextVersion = (latest[0]?.version ?? 0) + 1;
-
-    await this.request<OntologyGraphRecord[]>(
-      `/ontology_graphs?tenant_id=eq.${encodeURIComponent(tenantId)}&is_active=eq.true`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ is_active: false }),
-      },
-    );
-
-    const inserted = await this.request<OntologyGraphRecord[]>('/ontology_graphs', {
+    return this.request<OntologyGraphRecord>('/rpc/save_graph_version_atomic', {
       method: 'POST',
       body: JSON.stringify({
-        tenant_id: tenantId,
-        version: nextVersion,
-        graph_json: validatedGraph,
-        is_active: true,
+        p_tenant_id: tenantId,
+        p_graph_json: validatedGraph,
       }),
     });
-
-    return inserted[0]!;
   }
 
   async saveSnapshot(tenantId: string, snapshot: StateSnapshot): Promise<StateSnapshotRecord> {
@@ -204,36 +217,178 @@ export class SupabaseDecisionRepository implements DecisionEngineRepository {
     action: 'approve' | 'reject',
     reason?: string,
   ): Promise<QueuedDecisionRecord> {
-    const existing = await this.getDecision(tenantId, decisionId);
-    if (!existing) {
-      throw new Error(`Decision "${decisionId}" not found for tenant "${tenantId}"`);
-    }
-    if (existing.status !== 'pending') {
-      throw new Error(
-        `Decision "${decisionId}" is already "${existing.status}" and cannot be modified`,
-      );
-    }
+    return this.request<QueuedDecisionRecord>('/rpc/approve_decision_atomic', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_tenant_id: tenantId,
+        p_decision_id: decisionId,
+        p_action: action,
+        p_reason: reason ?? null,
+        p_actor_type: 'api',
+      }),
+    });
+  }
 
-    const nextStatus: DecisionStatus = action === 'approve' ? 'approved' : 'rejected';
-    const decidedAt = new Date().toISOString();
-    const updatedWebhookPayload = {
-      ...existing.webhook_payload,
-      event: action === 'approve' ? ('decision.approved' as const) : ('decision.rejected' as const),
-      ...(action === 'reject' && reason !== undefined ? { reason } : {}),
-    };
+  async supersedePendingDecisions(tenantId: string, activeRunId: string): Promise<number> {
+    return this.request<number>('/rpc/supersede_pending_decisions_atomic', {
+      method: 'POST',
+      body: JSON.stringify({ p_tenant_id: tenantId, p_active_run_id: activeRunId }),
+    });
+  }
 
-    const rows = await this.request<QueuedDecisionRecord[]>(
-      `/decision_queue?id=eq.${encodeURIComponent(decisionId)}&tenant_id=eq.${encodeURIComponent(tenantId)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({
-          status: nextStatus,
-          decided_at: decidedAt,
-          webhook_payload: updatedWebhookPayload,
-        }),
-      },
-    );
-
+  async createPurchaseOrder(input: {
+    tenant_id: string;
+    decision_id: string;
+    sku_id: string;
+    supplier_name: string;
+    ordered_qty: number;
+    unit_cost: number;
+    approved_by?: string | null;
+    idempotency_key?: string | null;
+  }): Promise<PurchaseOrderRecord> {
+    const rows = await this.request<PurchaseOrderRecord[]>('/purchase_orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        tenant_id: input.tenant_id,
+        decision_id: input.decision_id,
+        sku_id: input.sku_id,
+        supplier_name: input.supplier_name,
+        ordered_qty: input.ordered_qty,
+        unit_cost: input.unit_cost,
+        total_cost: Math.round(input.ordered_qty * input.unit_cost * 100) / 100,
+        status: 'created',
+        approved_by: input.approved_by ?? null,
+        idempotency_key: input.idempotency_key ?? null,
+      }),
+    });
     return rows[0]!;
+  }
+
+  async registerWebhook(input: {
+    tenant_id: string;
+    url: string;
+    signing_secret: string;
+    events: string[];
+  }): Promise<WebhookEndpointRecord> {
+    const rows = await this.request<WebhookEndpointRecord[]>('/webhook_endpoints', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return rows[0]!;
+  }
+
+  async listWebhooks(tenantId: string): Promise<WebhookEndpointRecord[]> {
+    return this.request<WebhookEndpointRecord[]>(
+      `/webhook_endpoints?tenant_id=eq.${encodeURIComponent(tenantId)}&is_active=eq.true`,
+    );
+  }
+
+  async logIntegrationEvent(input: {
+    tenant_id: string;
+    endpoint_id: string | null;
+    event_type: string;
+    status_code: number | null;
+    attempts: number;
+    success: boolean;
+    error_message: string | null;
+    payload_json: Record<string, unknown>;
+  }): Promise<void> {
+    await this.request<unknown>('/integration_event_logs', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getIdempotentResponse(
+    tenantId: string,
+    route: string,
+    idempotencyKey: string,
+  ): Promise<{ statusCode: number; response: unknown } | null> {
+    const rows = await this.request<Array<{ status_code: number; response_json: unknown }>>(
+      `/idempotency_records?tenant_id=eq.${encodeURIComponent(tenantId)}&route=eq.${encodeURIComponent(route)}&idempotency_key=eq.${encodeURIComponent(idempotencyKey)}&limit=1`,
+    );
+    const row = rows[0];
+    return row ? { statusCode: row.status_code, response: row.response_json } : null;
+  }
+
+  async saveIdempotentResponse(
+    tenantId: string,
+    route: string,
+    idempotencyKey: string,
+    statusCode: number,
+    response: unknown,
+  ): Promise<void> {
+    await this.request<unknown>('/idempotency_records', {
+      method: 'POST',
+      body: JSON.stringify({
+        tenant_id: tenantId,
+        route,
+        idempotency_key: idempotencyKey,
+        status_code: statusCode,
+        response_json: response,
+      }),
+    });
+  }
+
+  async saveOAuthState(input: {
+    state: string;
+    tenant_id: string;
+    platform: PlatformId;
+    shop_domain?: string | null;
+    redirect_uri: string;
+    expires_at: string;
+  }): Promise<void> {
+    await this.request<unknown>('/oauth_states', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async consumeOAuthState(state: string) {
+    const rows = await this.request<Array<{
+      tenant_id: string;
+      platform: PlatformId;
+      shop_domain: string | null;
+      redirect_uri: string;
+      expires_at: string;
+    }>>(`/oauth_states?state=eq.${encodeURIComponent(state)}&limit=1`);
+    const found = rows[0];
+    if (!found) return null;
+    await this.request<unknown>(`/oauth_states?state=eq.${encodeURIComponent(state)}`, { method: 'DELETE' });
+    if (Date.parse(found.expires_at) < Date.now()) return null;
+    return {
+      tenant_id: found.tenant_id,
+      platform: found.platform,
+      shop_domain: found.shop_domain,
+      redirect_uri: found.redirect_uri,
+    };
+  }
+
+  async upsertPlatformConnection(input: {
+    tenant_id: string;
+    platform: PlatformId;
+    shop_domain: string;
+    encrypted_access_token: string;
+    token_iv: string;
+    scope: string | null;
+    webhook_secret: string;
+  }): Promise<PlatformConnectionRecord> {
+    const rows = await this.request<PlatformConnectionRecord[]>('/tenant_platform_connections', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify({
+        ...input,
+        status: 'connected',
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    return rows[0]!;
+  }
+
+  async getPlatformConnection(tenantId: string, platform: PlatformId): Promise<PlatformConnectionRecord | null> {
+    const rows = await this.request<PlatformConnectionRecord[]>(
+      `/tenant_platform_connections?tenant_id=eq.${encodeURIComponent(tenantId)}&platform=eq.${encodeURIComponent(platform)}&limit=1`,
+    );
+    return rows[0] ?? null;
   }
 }

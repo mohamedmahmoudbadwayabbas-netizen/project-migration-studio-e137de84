@@ -39,3 +39,4 @@ use the editor.
 - Store decision dashboard (`/store`): purchase/cash MILP in `src/engine/retail/` (own small model, not the ontology graph), called via `src/lib/retail.functions.ts`. Why: structured store data in, deterministic plan out; the LLM only maps chat to whitelisted `ScenarioChange`s and explains solver facts, never produces plan numbers.
 - Live store data (`/store?src=live`): `store-mapper.ts` maps DB rows to `RetailScenario` and returns a facts list marking every field measured/assumed/missing; missing inputs come only from owner-editable assumptions. Why: the partner must never invent numbers silently.
 - Partner options (safe/balanced/max) are the same MILP at fixed cash shares (`OPTION_SHARES`). Why: choices differ only by reserve, so they stay comparable and deterministic.
+- UI/UX Blueprint (Phase 6): see `docs/UI_UX_BLUEPRINT.md` for the official Obsidian & Liquid Glass, Motion, 3D, and 6-view executive dashboard specifications.

@@ -1,4 +1,5 @@
 import type { SolveResult } from './compiler.js';
+import type { RetailPlan, RetailScenario } from './retail/types.js';
 import {
   OntologyGraphSchema,
   normalizeOntologyGraph,
@@ -289,10 +290,59 @@ export function auditSolution(
     }
   }
 
-  // 4. Verify objective value
-  if (Math.abs(result.objective_value - expectedObjective) > tolerance) {
+  // 4. Verify objective value using combined absolute + relative tolerance for large financial figures
+  const objectiveTol = Math.max(tolerance, Math.abs(expectedObjective) * 1e-6);
+  if (Math.abs(result.objective_value - expectedObjective) > objectiveTol) {
     throw new Error(
       `Audit failed: objective mismatch: reported=${result.objective_value}, expected=${expectedObjective}`,
     );
+  }
+}
+
+/**
+ * Independent pure-arithmetic Post-Solve Auditor for Retail R1/R2 plans.
+ * Verifies cash budget, warehouse capacity, MOQ, missing-demand exclusion, and batch/shelf-life bounds.
+ */
+export function auditRetailPlan(
+  scenario: RetailScenario,
+  plan: RetailPlan,
+  tolerance = 1e-2,
+): void {
+  if (plan.spend > scenario.cash + tolerance) {
+    throw new Error(`Retail audit failed: spend ${plan.spend} exceeds cash ${scenario.cash}`);
+  }
+
+  const fixedSpace = scenario.skus.reduce((sum, s) => sum + s.stock * s.volume, 0);
+  if (fixedSpace <= scenario.warehouseCapacity && plan.warehouseUsed > scenario.warehouseCapacity + tolerance) {
+    throw new Error(
+      `Retail audit failed: warehouseUsed ${plan.warehouseUsed} exceeds capacity ${scenario.warehouseCapacity}`,
+    );
+  }
+
+  const planById = new Map(plan.skus.map((p) => [p.id, p]));
+  for (const sku of scenario.skus) {
+    const p = planById.get(sku.id);
+    if (!p) {
+      throw new Error(`Retail audit failed: missing SKU plan for "${sku.id}"`);
+    }
+    if (sku.demandStatus === 'missing' && p.orderQty > 0) {
+      throw new Error(`Retail audit failed: missing-demand SKU "${sku.id}" must not have auto-buy qty ${p.orderQty}`);
+    }
+    if (p.orderQty > 0 && p.orderQty < sku.moq) {
+      throw new Error(`Retail audit failed: SKU "${sku.id}" orderQty ${p.orderQty} < MOQ ${sku.moq}`);
+    }
+    if (sku.shelfLifeDays !== undefined && p.orderQty > sku.dailyDemand * sku.shelfLifeDays + tolerance) {
+      throw new Error(
+        `Retail audit failed: perishable SKU "${sku.id}" orderQty ${p.orderQty} exceeds shelf-life sellable cap`,
+      );
+    }
+    if (sku.batches && sku.batches.length > 0) {
+      const batchTotal = sku.batches.reduce((sum, b) => sum + b.quantity, 0);
+      if (batchTotal > sku.stock + tolerance) {
+        throw new Error(
+          `Retail audit failed: FIFO batch total ${batchTotal} exceeds SKU "${sku.id}" stock ${sku.stock}`,
+        );
+      }
+    }
   }
 }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { type IncomingMessage, type ServerResponse, toWebResponse, fromWebRequest } from './http-shim.js';
 import { ZodError, z } from 'zod';
 import { StateSnapshotSchema, applyStateSnapshot } from './adapter.js';
@@ -12,7 +12,18 @@ import {
   type LLMProvider,
 } from './ai-bridge.js';
 import { analyzeBottlenecks, type Bottleneck } from './analyzer.js';
-import { auditSolution } from './auditor.js';
+import { auditRetailPlan, auditSolution } from './auditor.js';
+import { optimizeRetail } from './retail/optimizer.js';
+import { detectInventoryFindings } from './retail/schema-mapper.js';
+import {
+  DecideRequestSchema,
+  RegisterWebhookRequestSchema,
+  SyncSnapshotRequestSchema,
+  WebhookTestPingRequestSchema,
+} from '../shared/api-contracts.js';
+import { getPlatformAdapter, isSupportedPlatform } from './connectors/registry.js';
+import { WebhookSignatureError, encryptAccessToken } from './connectors/types.js';
+import { SsrfValidationError, deliverWebhookWithRetry, validateWebhookUrl } from './webhooks.js';
 import { SolverStatusError, cleanSolveResult, compileAndSolve, type SolveResult } from './compiler.js';
 import { LlmApiError, OpenAICompatibleLLMProvider } from './llm-provider.js';
 import { applyMutations, type GraphMutation } from './mutator.js';
@@ -103,10 +114,40 @@ const AskTenantBodySchema = z.object({
   llmApiKey: z.string().optional(),
 });
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+const MAX_BODY_BYTES = 1024 * 1024; // 1MB
+
+async function readRawBody(req: IncomingMessage): Promise<string> {
+  const contentLength = Number(req.headers['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    throw new HttpError(413, 'Request body too large');
+  }
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    totalBytes += buf.byteLength;
+    if (totalBytes > MAX_BODY_BYTES) {
+      throw new HttpError(413, 'Request body too large');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const contentLength = Number(req.headers['content-length']);
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    throw new HttpError(413, 'Request body too large');
+  }
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    totalBytes += buf.byteLength;
+    if (totalBytes > MAX_BODY_BYTES) {
+      throw new HttpError(413, 'Request body too large');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
@@ -168,6 +209,11 @@ export interface DecisionEngineServerOptions {
   apiKey?: string;
   storageMode?: 'in-memory' | 'supabase';
   llmModel?: string;
+  llmDailyLimit?: number;
+  rateLimit?: {
+    windowMs?: number;
+    maxRequests?: number;
+  };
 }
 
 function resolveRequestLlm(
@@ -193,17 +239,62 @@ function resolveRequestLlm(
   return defaultLlm;
 }
 
-function isAuthorized(req: IncomingMessage, apiKey: string): boolean {
+function safeEqual(a: string, b: string): boolean {
+  const ha = createHash('sha256').update(a, 'utf8').digest();
+  const hb = createHash('sha256').update(b, 'utf8').digest();
+  return timingSafeEqual(ha, hb);
+}
+
+function extractApiKey(req: IncomingMessage): string | null {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
-    if (token === apiKey) return true;
+    return authHeader.slice('Bearer '.length).trim();
   }
   const xApiKey = req.headers['x-api-key'];
-  if (typeof xApiKey === 'string' && xApiKey.trim() === apiKey) {
-    return true;
+  if (typeof xApiKey === 'string') {
+    return xApiKey.trim();
   }
-  return false;
+  return null;
+}
+
+function hashApiKey(raw: string): string {
+  return createHash('sha256').update(raw, 'utf8').digest('hex');
+}
+
+type AuthContext =
+  | { kind: 'admin' }
+  | { kind: 'tenant'; tenantId: string; environment: 'live' | 'test' };
+
+async function authenticateRequest(
+  req: IncomingMessage,
+  repo: DecisionEngineRepository,
+  adminApiKey?: string,
+): Promise<AuthContext | null> {
+  const provided = extractApiKey(req);
+  if (!provided || provided.length === 0) return null;
+
+  const configuredAdmin = adminApiKey?.trim();
+  if (configuredAdmin && safeEqual(provided, configuredAdmin)) {
+    return { kind: 'admin' };
+  }
+
+  if (repo.verifyTenantApiKey) {
+    const keyHash = hashApiKey(provided);
+    const record = await repo.verifyTenantApiKey(keyHash);
+    if (record && safeEqual(record.key_hash, keyHash)) {
+      return { kind: 'tenant', tenantId: record.tenant_id, environment: record.environment };
+    }
+  }
+  return null;
+}
+
+function clientRateKey(req: IncomingMessage): string {
+  const apiKey = extractApiKey(req);
+  const ip =
+    (typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'] : undefined) ??
+    (typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0]?.trim() : undefined) ??
+    'unknown';
+  return apiKey ? `key:${createHash('sha256').update(apiKey).digest('hex').slice(0, 16)}:${ip}` : `ip:${ip}`;
 }
 
 /**
@@ -215,16 +306,120 @@ export function createDecisionEngineServer(
   llm?: LLMProvider,
   options?: DecisionEngineServerOptions,
 ): (request: Request) => Promise<Response> {
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const windowMs = options?.rateLimit?.windowMs ?? 60_000;
+  const maxRequests = options?.rateLimit?.maxRequests ?? 60;
+  const llmDailyLimit = options?.llmDailyLimit ?? 100;
+
+  const enforceLlmCap = async (tenantId: string): Promise<void> => {
+    if (!repo.checkAndIncrementLlmUsage) return;
+    const { allowed } = await repo.checkAndIncrementLlmUsage(tenantId, llmDailyLimit);
+    if (!allowed) {
+      throw new HttpError(429, 'Daily LLM usage limit exceeded');
+    }
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    let authContext: AuthContext | null = null;
     try {
       const method = req.method ?? 'GET';
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = url.pathname;
 
-      // Public healthcheck (kept exact for compatibility)
-      if (method === 'GET' && path === '/health') {
+      // Public healthcheck endpoints (no sensitive data)
+      if (method === 'GET' && (path === '/health' || path === '/api/health')) {
         sendJson(res, 200, { status: 'ok' });
         return;
+      }
+
+      // Inbound platform webhooks authenticate via cryptographic HMAC signature (401 on invalid signature)
+      const inboundMatch = path.match(/^\/api\/v1\/webhooks\/inbound\/([^/]+)$/);
+      if (method === 'POST' && inboundMatch?.[1]) {
+        const rawPlatform = decodeURIComponent(inboundMatch[1]).toLowerCase();
+        if (!isSupportedPlatform(rawPlatform)) {
+          throw new HttpError(404, `Unsupported platform: ${rawPlatform}`);
+        }
+        const rawBody = await readRawBody(req);
+        const tenantHeader =
+          typeof req.headers['x-tenant-id'] === 'string' ? req.headers['x-tenant-id'].trim() : 'default-store';
+        const conn = repo.getPlatformConnection ? await repo.getPlatformConnection(tenantHeader, rawPlatform) : null;
+        const secret =
+          conn?.webhook_secret ??
+          process.env[`${rawPlatform.toUpperCase()}_WEBHOOK_SECRET`]?.trim() ??
+          options?.apiKey ??
+          '';
+        if (!secret) {
+          throw new HttpError(401, 'Unauthorized: Webhook secret not configured');
+        }
+        const adapter = getPlatformAdapter(rawPlatform);
+        const normalized = adapter.verifyAndNormalizeWebhook(req.headers, rawBody, secret);
+
+        if (repo.getIdempotentResponse) {
+          const cached = await repo.getIdempotentResponse(tenantHeader, path, normalized.eventId);
+          if (cached) {
+            sendJson(res, cached.statusCode, cached.response);
+            return;
+          }
+        }
+
+        if (repo.logIntegrationEvent) {
+          await repo.logIntegrationEvent({
+            tenant_id: tenantHeader,
+            endpoint_id: conn?.id ?? null,
+            event_type: `${rawPlatform}.${normalized.eventType}`,
+            status_code: 200,
+            attempts: 1,
+            success: true,
+            error_message: null,
+            payload_json: normalized.raw,
+          });
+        }
+        const payload = { status: 'accepted', event: normalized };
+        if (repo.saveIdempotentResponse) {
+          await repo.saveIdempotentResponse(tenantHeader, path, normalized.eventId, 200, payload);
+        }
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      // Require API key authentication, tenant isolation, and rate-limit on all other /api/* routes
+      if (path.startsWith('/api/')) {
+        authContext = await authenticateRequest(req, repo, options?.apiKey);
+        const auth = authContext;
+        if (!auth) {
+          throw new HttpError(401, 'Unauthorized');
+        }
+
+        const now = Date.now();
+        const rKey = clientRateKey(req);
+        const bucket = rateBuckets.get(rKey);
+        if (!bucket || now >= bucket.resetAt) {
+          rateBuckets.set(rKey, { count: 1, resetAt: now + windowMs });
+        } else if (bucket.count >= maxRequests) {
+          const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+          throw new HttpError(429, 'Too many requests', { retry_after_seconds: retryAfter });
+        } else {
+          bucket.count += 1;
+        }
+
+        if (auth.kind === 'tenant') {
+          const tenantMatch = path.match(/^\/api\/tenants\/([^/]+)/);
+          if (tenantMatch?.[1]) {
+            const targetTenant = decodeURIComponent(tenantMatch[1]);
+            if (targetTenant !== auth.tenantId) {
+              throw new HttpError(403, 'Forbidden: Cross-tenant access denied');
+            }
+          } else if (path === '/api/tenants' || path === '/api/demo/chat-onboard') {
+            throw new HttpError(403, 'Forbidden: Admin API key required');
+          }
+
+          if (auth.environment === 'test' && method !== 'GET' && method !== 'HEAD') {
+            const target = await repo.getTenant(auth.tenantId);
+            if ((target?.environment ?? 'live') === 'live') {
+              throw new HttpError(403, 'Forbidden: Test API key cannot modify live tenant data');
+            }
+          }
+        }
       }
 
       // Detailed runtime status for /demo UI
@@ -246,13 +441,6 @@ export function createDecisionEngineServer(
           '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>Decision Intelligence Engine</title></head><body style="font-family:system-ui,sans-serif;background:#faf8f5;color:#064e3b;padding:2rem;"><h1>محرك ذكاء القرارات الحتمي (MILP)</h1><p><a href="/demo" style="color:#064e3b;font-weight:700;">فتح واجهة العرض الحي (/demo)</a> | <a href="/health">/health</a></p></body></html>',
         );
         return;
-      }
-
-      // Optional API key authentication for /api/* routes
-      if (options?.apiKey && path.startsWith('/api/')) {
-        if (!isAuthorized(req, options.apiKey)) {
-          throw new HttpError(401, 'Unauthorized');
-        }
       }
 
       // POST /api/demo/chat-onboard
@@ -369,6 +557,7 @@ export function createDecisionEngineServer(
           );
         }
 
+        await enforceLlmCap(tenantId);
         let classification: Awaited<ReturnType<typeof classifyAndTranslateAsk>>;
         try {
           classification = await classifyAndTranslateAsk(active.graph_json, body.question, activeLlm);
@@ -546,6 +735,7 @@ export function createDecisionEngineServer(
           if (!llm) {
             throw new HttpError(400, 'LLMProvider is not configured for natural-language intent');
           }
+          await enforceLlmCap(tenantId);
           mutations = await translateIntentToMutations(active.graph_json, body.intent, llm);
         } else {
           throw new HttpError(400, 'Request must include either "mutations" or "intent"');
@@ -597,6 +787,9 @@ export function createDecisionEngineServer(
           bottlenecks,
           { runId },
         );
+        if (llm) {
+          await enforceLlmCap(tenantId);
+        }
         const explanation = await explainRunResults(
           effectiveGraph,
           solveResult,
@@ -791,6 +984,383 @@ export function createDecisionEngineServer(
         return;
       }
 
+      // === Standardized REST API v1 ===
+      if (path.startsWith('/api/v1/')) {
+        const tenantIdHeader =
+          typeof req.headers['x-tenant-id'] === 'string' ? req.headers['x-tenant-id'].trim() : undefined;
+        const tenantId =
+          authContext?.kind === 'tenant' ? authContext.tenantId : tenantIdHeader || 'default-store';
+        const idemKey =
+          typeof req.headers['x-idempotency-key'] === 'string'
+            ? req.headers['x-idempotency-key'].trim()
+            : undefined;
+
+        if (idemKey && repo.getIdempotentResponse) {
+          const cached = await repo.getIdempotentResponse(tenantId, `${method}:${path}`, idemKey);
+          if (cached) {
+            sendJson(res, cached.statusCode, cached.response);
+            return;
+          }
+        }
+
+        // POST /api/v1/store/sync-snapshot
+        if (method === 'POST' && path === '/api/v1/store/sync-snapshot') {
+          const body = SyncSnapshotRequestSchema.parse(await readJsonBody(req));
+          if (
+            authContext?.kind === 'tenant' &&
+            authContext.environment === 'test' &&
+            body.environment === 'live'
+          ) {
+            throw new HttpError(403, 'Forbidden: Test API key cannot write to live environment');
+          }
+
+          const findings = detectInventoryFindings(
+            body.products.map((pr) => ({
+              id: pr.id,
+              name: pr.name,
+              category: pr.category,
+              supplier: pr.supplier,
+              price: pr.price,
+              cost: pr.cost,
+              stock: pr.stock,
+              soldUnits: pr.soldUnits,
+              inboundUnits: pr.inboundUnits,
+            })),
+          );
+
+          const scenario = {
+            storeName: body.storeName,
+            currency: body.currency,
+            cash: body.cash,
+            horizonDays: body.horizonDays,
+            warehouseCapacity: body.warehouseCapacity,
+            holdingRatePerMonth: body.holdingRatePerMonth,
+            serviceLevel: body.serviceLevel,
+            skus: body.products.map((pr) => ({
+              id: pr.id,
+              name: pr.name,
+              category: pr.category,
+              supplier: pr.supplier,
+              price: pr.price,
+              cost: pr.cost,
+              stock: Math.max(0, pr.stock),
+              dailyDemand: pr.dailyDemand,
+              leadTimeDays: pr.leadTimeDays,
+              moq: pr.moq,
+              volume: pr.volume,
+              ...(pr.shelfLifeDays !== undefined ? { shelfLifeDays: pr.shelfLifeDays } : {}),
+              ...(pr.batches !== undefined ? { batches: pr.batches } : {}),
+            })),
+          };
+
+          const plan = await optimizeRetail(scenario);
+          auditRetailPlan(scenario, plan);
+
+          if (!(await repo.getTenant(tenantId))) {
+            await repo.createTenant(
+              {
+                id: tenantId,
+                name: body.storeName,
+                currency: body.currency,
+                environment: body.environment ?? (authContext?.kind === 'tenant' ? authContext.environment : 'live'),
+              },
+              {
+                resources: [{ id: 'cash', unit: body.currency, initial_capacity: Math.max(1, body.cash) }],
+                activities: [{ id: 'placeholder_act', inputs: { cash: 1 }, outputs: {}, objective_coeff: 1, upper_bound: 1 }],
+                horizon_periods: 1,
+              },
+            );
+          }
+
+          const snap = await repo.saveSnapshot(tenantId, {
+            tenant_id: tenantId,
+            timestamp: new Date().toISOString(),
+            resource_states: {},
+            activity_states: {},
+          });
+          const runId = randomUUID();
+          await repo.saveSolverRun({
+            id: runId,
+            tenant_id: tenantId,
+            graph_version: 1,
+            snapshot_id: snap.id,
+            status: plan.status,
+            objective_value: plan.netProfit,
+            solution_json: {
+              status: 'optimal',
+              objective_value: plan.netProfit,
+              activities: {},
+              activity_indicators: {},
+              shadow_prices: {},
+            },
+            bottlenecks_json: [],
+            duration_ms: 0,
+          });
+
+          // Single Active Run: supersede older pending decisions atomically
+          if (repo.supersedePendingDecisions) {
+            await repo.supersedePendingDecisions(tenantId, runId);
+          }
+
+          const nowIso = new Date().toISOString();
+          const skuMap = new Map(scenario.skus.map((s) => [s.id, s]));
+          const planSkuMap = new Map(plan.skus.map((s) => [s.id, s]));
+          const queued = plan.decisions.map((d) => {
+            const sp = planSkuMap.get(d.skuId);
+            const sku = skuMap.get(d.skuId);
+            return {
+              id: `${runId.slice(0, 8)}_${d.id}`,
+              tenant_id: tenantId,
+              run_id: runId,
+              activity_id: d.skuId,
+              period: 0,
+              recommended_quantity: sp?.orderQty ?? 0,
+              expected_profit_contribution: d.impact,
+              explanation_text: `${d.title} — ${d.detail}`,
+              status: 'pending' as const,
+              webhook_payload: {
+                event: 'decision.proposed' as const,
+                decision_id: `${runId.slice(0, 8)}_${d.id}`,
+                tenant_id: tenantId,
+                activity_id: d.skuId,
+                period: 0,
+                recommended_quantity: sp?.orderQty ?? 0,
+                expected_profit_contribution: d.impact,
+                run_id: runId,
+                timestamp: nowIso,
+                supplier: sku?.supplier ?? 'غير محدد',
+                unit_cost: sku?.cost ?? 0,
+              },
+              created_at: nowIso,
+              decided_at: null,
+            };
+          });
+          await repo.saveDecisions(queued);
+
+          const certificate = {
+            runId,
+            status: plan.status,
+            audited: true,
+            netProfit: plan.netProfit,
+            spend: plan.spend,
+            cashLeft: plan.cashLeft,
+            issuedAt: nowIso,
+          };
+
+          const responsePayload = {
+            runId,
+            certificate,
+            findings,
+            decisions: queued,
+            plan,
+          };
+          if (idemKey && repo.saveIdempotentResponse) {
+            await repo.saveIdempotentResponse(tenantId, `${method}:${path}`, idemKey, 200, responsePayload);
+          }
+          sendJson(res, 200, responsePayload);
+          return;
+        }
+
+        // GET /api/v1/decisions
+        if (method === 'GET' && path === '/api/v1/decisions') {
+          const latestRun = await repo.getLatestSolverRun(tenantId);
+          const decisions = await repo.listDecisions(
+            tenantId,
+            latestRun ? { run_id: latestRun.id } : undefined,
+          );
+          const certificate = latestRun
+            ? {
+                runId: latestRun.id,
+                status: latestRun.status === 'suboptimal' ? ('suboptimal' as const) : ('optimal' as const),
+                audited: true,
+                netProfit: latestRun.objective_value,
+                spend: 0,
+                cashLeft: 0,
+                issuedAt: latestRun.created_at,
+              }
+            : null;
+          sendJson(res, 200, { tenant_id: tenantId, certificate, decisions });
+          return;
+        }
+
+        // POST /api/v1/decisions/:id/decide
+        const v1DecideMatch = path.match(/^\/api\/v1\/decisions\/([^/]+)\/decide$/);
+        if (method === 'POST' && v1DecideMatch?.[1]) {
+          const decisionId = decodeURIComponent(v1DecideMatch[1]);
+          const body = DecideRequestSchema.parse(await readJsonBody(req));
+          const updated = await repo.decide(tenantId, decisionId, body.action, body.reason);
+          let purchaseOrder = null;
+
+          if (body.action === 'approve' && repo.createPurchaseOrder) {
+            const payloadExtras = updated.webhook_payload as unknown as {
+              supplier?: string;
+              unit_cost?: number;
+            };
+            const orderedQty = body.approvedQty ?? updated.recommended_quantity;
+            purchaseOrder = await repo.createPurchaseOrder({
+              tenant_id: tenantId,
+              decision_id: updated.id,
+              sku_id: updated.activity_id,
+              supplier_name: payloadExtras.supplier ?? 'غير محدد',
+              ordered_qty: orderedQty,
+              unit_cost: payloadExtras.unit_cost ?? 0,
+              approved_by: body.actorId ?? (authContext?.kind === 'tenant' ? authContext.tenantId : 'admin'),
+              idempotency_key: idemKey ?? null,
+            });
+          }
+
+          if (body.action === 'approve' && repo.listWebhooks) {
+            const endpoints = await repo.listWebhooks(tenantId);
+            for (const ep of endpoints) {
+              if (ep.events.includes('decision.approved')) {
+                await deliverWebhookWithRetry({
+                  repo,
+                  tenantId,
+                  endpointId: ep.id,
+                  url: ep.url,
+                  secret: ep.signing_secret,
+                  eventType: 'decision.approved',
+                  payload: {
+                    event: 'decision.approved',
+                    decision: updated,
+                    purchaseOrder,
+                  },
+                });
+              }
+            }
+          }
+
+          const responsePayload = { decision: updated, purchaseOrder };
+          if (idemKey && repo.saveIdempotentResponse) {
+            await repo.saveIdempotentResponse(tenantId, `${method}:${path}`, idemKey, 200, responsePayload);
+          }
+          sendJson(res, 200, responsePayload);
+          return;
+        }
+
+        // POST /api/v1/webhooks
+        if (method === 'POST' && path === '/api/v1/webhooks') {
+          const body = RegisterWebhookRequestSchema.parse(await readJsonBody(req));
+          validateWebhookUrl(body.url);
+          if (!repo.registerWebhook) {
+            throw new HttpError(501, 'Webhook registration not supported by repository');
+          }
+          const secret = body.secret ?? `whsec_${randomUUID().replace(/-/g, '')}`;
+          const endpoint = await repo.registerWebhook({
+            tenant_id: tenantId,
+            url: body.url,
+            signing_secret: secret,
+            events: body.events,
+          });
+          sendJson(res, 201, {
+            id: endpoint.id,
+            url: endpoint.url,
+            events: endpoint.events,
+            signing_secret: endpoint.signing_secret,
+          });
+          return;
+        }
+
+        // GET /api/v1/integrations/:platform/connect
+        const connectMatch = path.match(/^\/api\/v1\/integrations\/([^/]+)\/connect$/);
+        if (method === 'GET' && connectMatch?.[1]) {
+          const rawPlatform = decodeURIComponent(connectMatch[1]).toLowerCase();
+          if (!isSupportedPlatform(rawPlatform)) {
+            throw new HttpError(404, `Unsupported platform: ${rawPlatform}`);
+          }
+          const shopDomain = url.searchParams.get('shop') ?? undefined;
+          const redirectUri = url.searchParams.get('redirect_uri') ?? `https://api.qarar.app/api/v1/integrations/${rawPlatform}/callback`;
+          const state = randomUUID();
+          if (repo.saveOAuthState) {
+            await repo.saveOAuthState({
+              state,
+              tenant_id: tenantId,
+              platform: rawPlatform,
+              shop_domain: shopDomain ?? null,
+              redirect_uri: redirectUri,
+              expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+            });
+          }
+          const authUrl = getPlatformAdapter(rawPlatform).buildOAuthUrl(tenantId, redirectUri, state, shopDomain);
+          sendJson(res, 200, { platform: rawPlatform, state, authUrl });
+          return;
+        }
+
+        // GET /api/v1/integrations/:platform/callback
+        const callbackMatch = path.match(/^\/api\/v1\/integrations\/([^/]+)\/callback$/);
+        if (method === 'GET' && callbackMatch?.[1]) {
+          const rawPlatform = decodeURIComponent(callbackMatch[1]).toLowerCase();
+          if (!isSupportedPlatform(rawPlatform)) {
+            throw new HttpError(404, `Unsupported platform: ${rawPlatform}`);
+          }
+          const state = url.searchParams.get('state') ?? '';
+          const code = url.searchParams.get('code') ?? '';
+          if (!state || !code) {
+            throw new HttpError(400, 'Missing OAuth state or code');
+          }
+          const stateRecord = repo.consumeOAuthState ? await repo.consumeOAuthState(state) : null;
+          if (!stateRecord || stateRecord.platform !== rawPlatform) {
+            throw new HttpError(403, 'Invalid or expired OAuth CSRF state');
+          }
+          const adapter = getPlatformAdapter(rawPlatform);
+          const tokenRes = await adapter.exchangeCodeForToken({
+            code,
+            shopDomain: url.searchParams.get('shop') ?? stateRecord.shop_domain ?? '',
+            redirectUri: stateRecord.redirect_uri,
+          });
+          const encSecret = process.env['ENGINE_TOKEN_ENCRYPTION_KEY']?.trim() || options?.apiKey || 'default-encryption-secret';
+          const encrypted = encryptAccessToken(tokenRes.accessToken, encSecret);
+          const webhookSecret = `whsec_${randomUUID().replace(/-/g, '')}`;
+          const conn = repo.upsertPlatformConnection
+            ? await repo.upsertPlatformConnection({
+                tenant_id: stateRecord.tenant_id,
+                platform: rawPlatform,
+                shop_domain: tokenRes.shopDomain,
+                encrypted_access_token: encrypted.ciphertext,
+                token_iv: encrypted.iv,
+                scope: tokenRes.scope ?? null,
+                webhook_secret: webhookSecret,
+              })
+            : null;
+          sendJson(res, 200, {
+            status: 'connected',
+            platform: rawPlatform,
+            shop_domain: tokenRes.shopDomain,
+            connection_id: conn?.id ?? null,
+          });
+          return;
+        }
+
+        // POST /api/v1/webhooks/test-ping
+        if (method === 'POST' && path === '/api/v1/webhooks/test-ping') {
+          const body = WebhookTestPingRequestSchema.parse(await readJsonBody(req));
+          const endpoints = repo.listWebhooks ? await repo.listWebhooks(tenantId) : [];
+          const target = body.endpointId
+            ? endpoints.find((e) => e.id === body.endpointId)
+            : endpoints[0];
+          const url = body.url ?? target?.url;
+          if (!url) {
+            throw new HttpError(400, 'No webhook URL provided or registered');
+          }
+          validateWebhookUrl(url);
+          const delivery = await deliverWebhookWithRetry({
+            repo,
+            tenantId,
+            endpointId: target?.id ?? randomUUID(),
+            url,
+            secret: target?.signing_secret ?? 'whsec_test_ping_secret',
+            eventType: 'webhook.ping',
+            payload: {
+              event: 'webhook.ping',
+              tenant_id: tenantId,
+              timestamp: new Date().toISOString(),
+            },
+          });
+          sendJson(res, 200, delivery);
+          return;
+        }
+      }
+
       sendJson(res, 404, { error: `Route not found: ${method} ${path}` });
     } catch (err) {
       if (err instanceof HttpError) {
@@ -842,13 +1412,38 @@ export function createDecisionEngineServer(
         });
         return;
       }
+      if (err instanceof WebhookSignatureError) {
+        sendJson(res, 401, { error: err.message });
+        return;
+      }
+      if (err instanceof SsrfValidationError) {
+        sendJson(res, 400, {
+          error: err.message,
+          message: err.message,
+          message_ar: 'رابط Webhook غير مسموح به لأسباب أمنية (يجب أن يكون HTTPS وخارجيًا).',
+          field: 'url',
+        });
+        return;
+      }
       if (err instanceof ZodError) {
-        sendJson(res, 400, { error: 'Validation error', details: err.issues });
+        const firstIssue = err.issues[0];
+        const fieldPath = firstIssue ? firstIssue.path.join('.') : undefined;
+        sendJson(res, 400, {
+          error: 'Validation error',
+          message: firstIssue?.message ?? 'Validation error',
+          message_ar: `خطأ في التحقق من الحقل${fieldPath ? ` (${fieldPath})` : ''}: ${firstIssue?.message ?? 'بيانات غير صالحة'}`,
+          ...(fieldPath ? { field: fieldPath } : {}),
+          details: err.issues,
+        });
         return;
       }
       const message = err instanceof Error ? err.message : 'Internal error';
-      const status = message.toLowerCase().includes('not found') ? 404 : 422;
-      sendJson(res, status, { error: message });
+      if (message.toLowerCase().includes('not found')) {
+        sendJson(res, 404, { error: message });
+        return;
+      }
+      console.error('[engine] Unhandled error:', err);
+      sendJson(res, 500, { error: 'Internal server error' });
     }
   };
   return async (request: Request) => {

@@ -1,4 +1,5 @@
 import { Model, sum } from '@bubblyworld/highs-ts';
+import { solveHighsModel } from './highs-wasm.server.js';
 import {
   OntologyGraphSchema,
   normalizeOntologyGraph,
@@ -332,23 +333,7 @@ export async function compileAndSolve(
     combineSum(objTerms) ?? activityVars[graph.activities[0]!.id]![0]!.times(0);
   model.maximize(objectiveExpr);
 
-  // On the Worker the wasm arrives as a prebuilt module (set by runtime.server.ts); elsewhere HiGHS loads it itself.
-  const prebuiltWasm = (globalThis as { __highsWasm?: WebAssembly.Module }).__highsWasm;
-  const solution = await model.solve(
-    prebuiltWasm
-      ? ({
-          moduleOverrides: {
-            instantiateWasm: (
-              imports: WebAssembly.Imports,
-              done: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void,
-            ) => {
-              void WebAssembly.instantiate(prebuiltWasm, imports).then((instance) => done(instance, prebuiltWasm));
-              return {};
-            },
-          },
-        } as Parameters<typeof model.solve>[0])
-      : undefined,
-  );
+  const solution = await solveHighsModel(model);
   if (solution.status !== 'optimal') {
     throw new SolverStatusError(solution.status, graph);
   }

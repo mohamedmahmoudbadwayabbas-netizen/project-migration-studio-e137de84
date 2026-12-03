@@ -1,3 +1,6 @@
+/**
+ * @deprecated Use the unified v1 store-sync contract and repository pipeline instead.
+ */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { StateSnapshotSchema, applyStateSnapshot, type StateSnapshot } from './adapter.js';
@@ -115,7 +118,7 @@ export async function fetchNibrasStoreData(
 }
 
 /**
- * Compiles live Nibras/Al-Wadi Al-Akhdar products, pending orders, and operational
+ * Compiles live Nibras/Sample Retail Store products, pending orders, and operational
  * parameters into a validated OntologyGraph and StateSnapshot.
  */
 export function buildNibrasGraphAndSnapshot(
